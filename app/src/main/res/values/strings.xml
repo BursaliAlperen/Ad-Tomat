@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Reklam Kapatıcı</string>
+
+    <!-- Navigation -->
+    <string name="nav_dashboard">Panel</string>
+    <string name="nav_sandbox">Test Sahası</string>
+    <string name="nav_rewarded">Ödüllü</string>
+    <string name="nav_rules">Kurallar</string>
+
+    <!-- Accessibility Settings Action (zero-permission intent) -->
+    <string name="open_accessibility_settings">Erişilebilirlik Ayarlarını Aç</string>
+    <string name="status_engine_active">Koruma Motoru Aktif</string>
+    <string name="status_engine_paused">Motor Duraklatıldı</string>
+    <string name="status_system_service_on">Sistem erişilebilirlik izni açık</string>
+    <string name="status_system_service_off">Sistem erişilebilirlik servisi tanımlı değil (Uyumlu Mod)</string>
+
+    <!-- Compliance Banner -->
+    <string name="compliance_title">Uygulama İçi Güvenli Mod</string>
+    <string name="compliance_body">Google Play Creator Program uyumluluğu nedeniyle bu sürümde BIND_ACCESSIBILITY_SERVICE kullanılmaz. Tüm özyinelemeli tarama, öncelikli kapatma ve 800 ms debounce koruması uygulama içi test sahasında çalışır.</string>
+
+    <!-- Stats -->
+    <string name="stat_closed_total">Kapatılan</string>
+    <string name="stat_debounced">Engellenen Spam</string>
+    <string name="stat_p1_label">Öncelik 1</string>
+    <string name="stat_p2_label">Öncelik 2</string>
+    <string name="stat_p3_label">Öncelik 3</string>
+    <string name="stat_p1_desc">Köşe küçük buton</string>
+    <string name="stat_p2_desc">Kapatma sembolü</string>
+    <string name="stat_p3_desc">Geri eylemi</string>
+
+    <!-- Quick Actions -->
+    <string name="quick_test_title">Hızlı Reklam Testi</string>
+    <string name="quick_test_subtitle">Senaryoyu başlatın ve motorun anlık algılayıp kapatmasını izleyin.</string>
+    <string name="btn_run_scenario">Çalıştır</string>
+    <string name="btn_run_spam_test">Debounce Spam Testi (3x)</string>
+    <string name="btn_clear_log">Kayıtları Temizle</string>
+    <string name="btn_add_marker">Kural Ekle</string>
+    <string name="btn_reset_defaults">Varsayılanlara Dön</string>
+    <string name="btn_cancel">İptal</string>
+    <string name="btn_save">Kaydet</string>
+
+    <!-- Sections -->
+    <string name="section_recent_activity">Son İşlemler</string>
+    <string name="section_inspector">Canlı Düğüm Ağacı İnceleyici</string>
+    <string name="section_markers">Algılama İşaretçileri</string>
+    <string name="section_engine_settings">Motor Ayarları</string>
+    <string name="section_event_log">Olay Günlüğü</string>
+    <string name="empty_log_message">Henüz bir reklam taraması yapılmadı. Test Sahası üzerinden bir senaryo başlatın.</string>
+
+    <!-- Accessibility Content Descriptions -->
+    <string name="cd_shield_status">Kalkan durum simgesi</string>
+    <string name="cd_open_settings">Erişilebilirlik ayarlarını aç</string>
+    <string name="cd_close_ad">Reklamı kapat</string>
+    <string name="cd_remove_marker">İşaretçiyi kaldır</string>
+    <string name="cd_back">Geri</string>
+    <string name="cd_hero_banner">Radar koruma arka planı</string>
+    <string name="cd_toggle_engine">Algılama motorunu aç veya kapat</string>
+</resources>

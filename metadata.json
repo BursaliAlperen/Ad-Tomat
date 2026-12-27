@@ -1,0 +1,6 @@
+{
+  "name": "Reklam Kapatıcı",
+  "description": "Google Play Creator Program uyumlu, uygulama içi reklam algılama ve otomatik kapatma motoru simülatörü.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
