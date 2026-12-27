@@ -1,0 +1,94 @@
+name: Android Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release etiketi (ör: v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: JDK 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Gradle önbelleği ve izinleri ayarla
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Android SDK lisanslarını kabul et
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: gradlew çalıştırma izni ver
+        run: chmod +x gradlew
+
+      - name: Birim testlerini çalıştır
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Release APK derle (imza anahtarı varsa imzalı, yoksa debug imzalı kurulum APK'sı)
+        id: build_apk
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            export KEYSTORE_PATH="$PWD/my-upload-key.jks"
+            ./gradlew :app:assembleRelease --stacktrace
+            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_mode=release-signed" >> "$GITHUB_OUTPUT"
+          else
+            echo "KEYSTORE secrets tanımlı değil; kurulum için debug-imzalı APK oluşturuluyor."
+            if [ ! -f debug.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            ./gradlew :app:assembleDebug --stacktrace
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "apk_mode=debug-signed" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: APK artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: reklam-kapatici-apk
+          path: ${{ steps.build_apk.outputs.apk_path }}
+
+      - name: GitHub Release oluştur ve APK ekle
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag_name || github.ref_name || 'v1.0.0' }}
+          name: "Reklam Kapatıcı ${{ github.event.inputs.tag_name || github.ref_name || 'v1.0.0' }}"
+          body: |
+            Smart Engine + Anti-Kickout + 4. Etap Ödüllü Reklam Otomasyonu APK derlemesi.
+            - Mod: `${{ steps.build_apk.outputs.apk_mode }}`
+            - Birim testleri geçti (`:app:testDebugUnitTest`).
+          files: ${{ steps.build_apk.outputs.apk_path }}
+          draft: false
+          prerelease: false

@@ -8,12 +8,13 @@
     <string name="nav_rewarded">Ödüllü</string>
     <string name="nav_rules">Kurallar</string>
 
-    <!-- Accessibility Settings Action (zero-permission intent) -->
+    <!-- Accessibility Settings Action -->
+    <string name="accessibility_service_description">Reklam pencerelerini çok sinyalli güven skoruyla algılar, kapatır, yönlendirmeleri engeller ve ödüllü reklam oturumlarını yönetir.</string>
     <string name="open_accessibility_settings">Erişilebilirlik Ayarlarını Aç</string>
     <string name="status_engine_active">Koruma Motoru Aktif</string>
     <string name="status_engine_paused">Motor Duraklatıldı</string>
-    <string name="status_system_service_on">Sistem erişilebilirlik izni açık</string>
-    <string name="status_system_service_off">Sistem erişilebilirlik servisi tanımlı değil (Uyumlu Mod)</string>
+    <string name="status_system_service_on">AutoAdCloserService etkin ve çalışıyor</string>
+    <string name="status_system_service_off">AutoAdCloserService kapalı — ayarlardan etkinleştirin</string>
 
     <!-- Compliance Banner -->
     <string name="compliance_title">Uygulama İçi Güvenli Mod</string>

@@ -69,8 +69,11 @@ import com.example.ui.theme.PriorityTwoColor
 fun DashboardScreen(
     state: MainUiState,
     systemAccessibilityActive: Boolean,
+    overlayPermissionGranted: Boolean,
+    bubbleServiceRunning: Boolean,
     onToggleEngine: (Boolean) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onToggleSystemBubble: () -> Unit,
     onLaunchScenario: (AdScenario) -> Unit,
     onBlacklistDecision: (SmartDecisionRecord) -> Unit,
     onNavigateToSandbox: () -> Unit,
@@ -100,7 +103,13 @@ fun DashboardScreen(
         }
 
         item {
-            ComplianceNoticeCard()
+            SystemServicesControlCard(
+                systemAccessibilityActive = systemAccessibilityActive,
+                overlayPermissionGranted = overlayPermissionGranted,
+                bubbleServiceRunning = bubbleServiceRunning,
+                onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                onToggleSystemBubble = onToggleSystemBubble
+            )
         }
 
         item {
@@ -455,30 +464,72 @@ private fun MetricTile(
 }
 
 @Composable
-private fun ComplianceNoticeCard() {
+private fun SystemServicesControlCard(
+    systemAccessibilityActive: Boolean,
+    overlayPermissionGranted: Boolean,
+    bubbleServiceRunning: Boolean,
+    onOpenAccessibilitySettings: () -> Unit,
+    onToggleSystemBubble: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f))
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(Icons.Rounded.Policy, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(22.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Creator Program Uyumlu Smart Engine",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Text(
-                    text = "Bu sürümde BIND_ACCESSIBILITY_SERVICE, SYSTEM_ALERT_WINDOW ve MediaProjection izinleri eklenmedi. Tüm 10 Smart Engine modülü uygulama içi interaktif simülatörde ve yüzen kontrol baloncuğunda eksiksiz çalışır.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f)
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Policy, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(22.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Sistem Servisleri (Kişisel APK)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = buildString {
+                            append("Erişilebilirlik: ")
+                            append(if (systemAccessibilityActive) "Açık" else "Kapalı")
+                            append(" · Yüzen Baloncuk İzni: ")
+                            append(if (overlayPermissionGranted) "Açık" else "Kapalı")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onOpenAccessibilitySettings,
+                    modifier = Modifier.weight(1f).testTag("card_open_accessibility_button")
+                ) {
+                    Text(if (systemAccessibilityActive) "Servis Açık" else "Servisi Aç", maxLines = 1)
+                }
+                Button(
+                    onClick = onToggleSystemBubble,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (bubbleServiceRunning) PriorityOneColor else MaterialTheme.colorScheme.secondary
+                    ),
+                    modifier = Modifier.weight(1f).testTag("card_toggle_bubble_service_button")
+                ) {
+                    Text(
+                        text = when {
+                            !overlayPermissionGranted -> "İzin Ver"
+                            bubbleServiceRunning -> "Baloncuk Kapat"
+                            else -> "Baloncuk Aç"
+                        },
+                        maxLines = 1
+                    )
+                }
             }
         }
     }

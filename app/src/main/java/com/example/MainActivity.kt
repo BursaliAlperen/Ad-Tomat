@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
@@ -55,6 +56,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.service.AutoAdCloserService
+import com.example.service.FloatingBubbleService
 import com.example.ui.AdOverlayHost
 import com.example.ui.DashboardScreen
 import com.example.ui.FloatingControlBubbleOverlay
@@ -98,8 +101,18 @@ private fun ReklamKapaticiApp(
     var currentTab by rememberSaveable { mutableStateOf(AppTab.DASHBOARD) }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val systemAccessibilityActive = remember(currentTab) {
+    val systemAccessibilityRunning by AutoAdCloserService.isRunning.collectAsStateWithLifecycle()
+    val bubbleServiceRunning by FloatingBubbleService.isRunning.collectAsStateWithLifecycle()
+
+    val systemAccessibilityActive = systemAccessibilityRunning || remember(currentTab) {
         isSystemAccessibilityEnabledForPackage(context)
+    }
+    val overlayPermissionGranted = remember(currentTab, bubbleServiceRunning) {
+        Settings.canDrawOverlays(context)
+    }
+
+    LaunchedEffect(state.config.enabled) {
+        AutoAdCloserService.setEngineEnabled(state.config.enabled)
     }
 
     LaunchedEffect(state.statusBannerMessage) {
@@ -116,6 +129,28 @@ private fun ReklamKapaticiApp(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+        }
+        Unit
+    }
+
+    val toggleSystemBubble = {
+        if (!Settings.canDrawOverlays(context)) {
+            runCatching {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
+        } else {
+            val svcIntent = Intent(context, FloatingBubbleService::class.java)
+            if (bubbleServiceRunning) {
+                context.stopService(svcIntent)
+            } else {
+                context.startService(svcIntent)
+            }
         }
         Unit
     }
@@ -199,8 +234,11 @@ private fun ReklamKapaticiApp(
                             AppTab.DASHBOARD -> DashboardScreen(
                                 state = state,
                                 systemAccessibilityActive = systemAccessibilityActive,
+                                overlayPermissionGranted = overlayPermissionGranted,
+                                bubbleServiceRunning = bubbleServiceRunning,
                                 onToggleEngine = viewModel::toggleEngineEnabled,
                                 onOpenAccessibilitySettings = openAccessibilitySettings,
+                                onToggleSystemBubble = toggleSystemBubble,
                                 onLaunchScenario = viewModel::launchScenario,
                                 onBlacklistDecision = viewModel::blacklistDecision,
                                 onNavigateToSandbox = { currentTab = AppTab.SANDBOX },
