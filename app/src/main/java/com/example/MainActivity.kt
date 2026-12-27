@@ -98,7 +98,7 @@ private fun ReklamKapaticiApp(
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var currentTab by rememberSaveable { mutableStateOf(AppTab.DASHBOARD) }
+    var currentTab by rememberSaveable { mutableStateOf(AppTab.REWARDED) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val systemAccessibilityRunning by AutoAdCloserService.isRunning.collectAsStateWithLifecycle()
@@ -113,6 +113,10 @@ private fun ReklamKapaticiApp(
 
     LaunchedEffect(state.config.enabled) {
         AutoAdCloserService.setEngineEnabled(state.config.enabled)
+    }
+
+    LaunchedEffect(state.rewardedOnlyMode) {
+        AutoAdCloserService.setRewardedOnlyMode(state.rewardedOnlyMode)
     }
 
     LaunchedEffect(state.statusBannerMessage) {
@@ -260,7 +264,9 @@ private fun ReklamKapaticiApp(
 
                             AppTab.REWARDED -> RewardedScreen(
                                 snapshot = state.rewardedSnapshot,
+                                rewardedOnlyMode = state.rewardedOnlyMode,
                                 taughtButtons = state.taughtRewardButtons,
+                                onToggleRewardedOnly = viewModel::setRewardedOnlyMode,
                                 onToggleEnabled = viewModel::setRewardedEnabled,
                                 onSelectMode = viewModel::setRewardedMode,
                                 onToggleAskConfirm = viewModel::setRewardedAskConfirm,

@@ -143,7 +143,7 @@ class AutoAdCloserService : AccessibilityService() {
                     "Reklam ağı aktif: ${adNetwork.label}",
                     networkLabel = adNetwork.label
                 )
-            } else {
+            } else if (!_rewardedOnlyMode.value) {
                 val intentResult = intentDetector.evaluateTransition(currentTarget, pkg)
                 if (intentResult.classification == IntentClassification.LIKELY_REDIRECT) {
                     handleRedirectDetected(currentTarget)
@@ -224,49 +224,53 @@ class AutoAdCloserService : AccessibilityService() {
             }
         }
 
-        // 2. Hafızadan hızlı eşleşme
-        val memHit = closeMemory.findMatchingNode(root, pkg, windowName)
-        if (memHit != null) {
-            val (sig, matched) = memHit
-            if (!closeMemory.isBlacklisted(pkg, matched.text ?: matched.contentDescription)) {
+        // 2–3. Normal Banner / Interstitial kapatma: yalnızca "Sadece Ödüllü Modu" kapalıysa çalışır
+        if (!_rewardedOnlyMode.value) {
+            val memHit = closeMemory.findMatchingNode(root, pkg, windowName)
+            if (memHit != null) {
+                val (sig, matched) = memHit
+                if (!closeMemory.isBlacklisted(pkg, matched.text ?: matched.contentDescription)) {
+                    val humanDelay = antiLoopGuard.computeHumanDelayMs()
+                    delay(humanDelay)
+                    clickTargetNodeOrGesture(matched, windowKey, allowBackFallback = false)
+                    closeMemory.recordSuccess(pkg, windowName, matched, sig.parentClassChain)
+                    _lastStatus.value = "Hafızadan kapatıldı: ${matched.className}"
+                    return
+                }
+            }
+
+            val secondsInTarget = if (targetEnteredAtMs > 0L) (now - targetEnteredAtMs) / 1000L else 0L
+            val scored = confidenceEngine.evaluate(
+                root = root,
+                context = ScoringContext(
+                    packageName = pkg,
+                    windowName = windowName,
+                    windowType = windowType,
+                    secondsSinceTargetEntered = secondsInTarget,
+                    millisSinceLastUserTap = now,
+                    autoCloseThreshold = effectiveProfile.autoCloseThreshold,
+                    observeThreshold = effectiveProfile.observeThreshold
+                )
+            )
+
+            if (scored.decision == ConfidenceDecision.AUTO_CLOSE &&
+                !closeMemory.isBlacklisted(pkg, scored.matchedLabel)
+            ) {
                 val humanDelay = antiLoopGuard.computeHumanDelayMs()
                 delay(humanDelay)
-                clickTargetNodeOrGesture(matched, windowKey, allowBackFallback = false)
-                closeMemory.recordSuccess(pkg, windowName, matched, sig.parentClassChain)
-                _lastStatus.value = "Hafızadan kapatıldı: ${matched.className}"
+                val clicked = clickTargetNodeOrGesture(
+                    target = scored.node,
+                    windowKey = windowKey,
+                    allowBackFallback = windowType == WindowType.FULLSCREEN_ACTIVITY
+                )
+                if (clicked) {
+                    closeMemory.recordSuccess(pkg, windowName, scored.node, "AccessibilityTree")
+                    _lastStatus.value = "Otomatik kapatıldı (skor ${scored.breakdown.totalScore}): ${scored.matchedLabel ?: scored.node.className}"
+                }
                 return
             }
-        }
-
-        // 3. Çok Sinyalli Güven Skoru Motoru (0–100)
-        val secondsInTarget = if (targetEnteredAtMs > 0L) (now - targetEnteredAtMs) / 1000L else 0L
-        val scored = confidenceEngine.evaluate(
-            root = root,
-            context = ScoringContext(
-                packageName = pkg,
-                windowName = windowName,
-                windowType = windowType,
-                secondsSinceTargetEntered = secondsInTarget,
-                millisSinceLastUserTap = now,
-                autoCloseThreshold = effectiveProfile.autoCloseThreshold,
-                observeThreshold = effectiveProfile.observeThreshold
-            )
-        )
-
-        if (scored.decision == ConfidenceDecision.AUTO_CLOSE &&
-            !closeMemory.isBlacklisted(pkg, scored.matchedLabel)
-        ) {
-            val humanDelay = antiLoopGuard.computeHumanDelayMs()
-            delay(humanDelay)
-            val clicked = clickTargetNodeOrGesture(
-                target = scored.node,
-                windowKey = windowKey,
-                allowBackFallback = windowType == WindowType.FULLSCREEN_ACTIVITY
-            )
-            if (clicked) {
-                closeMemory.recordSuccess(pkg, windowName, scored.node, "AccessibilityTree")
-                _lastStatus.value = "Otomatik kapatıldı (skor ${scored.breakdown.totalScore}): ${scored.matchedLabel ?: scored.node.className}"
-            }
+        } else if (rewardNetworkDetector.hasBannerFooter(root) && adSessionStartedAtMs == 0L) {
+            // Sadece Ödüllü Modu: normal Google banner alt barını atla
             return
         }
 
@@ -441,11 +445,18 @@ class AutoAdCloserService : AccessibilityService() {
         private val _engineEnabled = MutableStateFlow(true)
         val engineEnabled: StateFlow<Boolean> = _engineEnabled.asStateFlow()
 
-        private val _lastStatus = MutableStateFlow("Servis başlatılmadı.")
+        private val _rewardedOnlyMode = MutableStateFlow(true)
+        val rewardedOnlyMode: StateFlow<Boolean> = _rewardedOnlyMode.asStateFlow()
+
+        private val _lastStatus = MutableStateFlow("Servis başlatılmadı (Sadece Ödüllü Modu).")
         val lastStatus: StateFlow<String> = _lastStatus.asStateFlow()
 
         fun setEngineEnabled(enabled: Boolean) {
             _engineEnabled.value = enabled
+        }
+
+        fun setRewardedOnlyMode(enabled: Boolean) {
+            _rewardedOnlyMode.value = enabled
         }
     }
 }

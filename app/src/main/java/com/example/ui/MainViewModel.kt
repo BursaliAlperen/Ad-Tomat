@@ -104,6 +104,7 @@ data class MainUiState(
     val lastUserIntentSummary: String = "Henüz geçiş analizi yapılmadı.",
     val graceRemainingSeconds: Int = 0,
     val statusBannerMessage: String? = null,
+    val rewardedOnlyMode: Boolean = true,
     val rewardedSnapshot: RewardedUiSnapshot = RewardedUiSnapshot(),
     val taughtRewardButtons: List<TaughtButtonSignature> = emptyList()
 )
@@ -442,6 +443,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (_uiState.value.teachModeActive) return
+        if (_uiState.value.rewardedOnlyMode) {
+            _uiState.update {
+                it.copy(
+                    activeOverlay = it.activeOverlay?.copy(
+                        stage = OverlayStage.IDLE,
+                        decisionLabel = "Sadece Ödüllü Modu: normal reklam atlandı"
+                    ),
+                    statusBannerMessage = "Sadece Ödüllü Modu aktif: banner/interstitial otomatik kapatılmıyor."
+                )
+            }
+            return
+        }
         if (!_uiState.value.config.enabled) {
             _uiState.update {
                 it.copy(
@@ -938,6 +951,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- 4. Etap: Ödüllü Reklam Otomasyonu Aksiyonları ----
+
+    fun setRewardedOnlyMode(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                rewardedOnlyMode = enabled,
+                statusBannerMessage = if (enabled) {
+                    "Sadece Ödüllü Modu açık: normal banner ve interstitial reklamlar atlanır."
+                } else {
+                    "Tüm reklam türleri için otomatik kapatma açıldı."
+                }
+            )
+        }
+    }
 
     fun setRewardedEnabled(enabled: Boolean) {
         refreshDeviceContext()

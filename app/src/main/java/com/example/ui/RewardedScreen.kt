@@ -72,7 +72,9 @@ import java.util.Locale
 @Composable
 fun RewardedScreen(
     snapshot: RewardedUiSnapshot,
+    rewardedOnlyMode: Boolean,
     taughtButtons: List<TaughtButtonSignature>,
+    onToggleRewardedOnly: (Boolean) -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onSelectMode: (RewardAutomationMode) -> Unit,
     onToggleAskConfirm: (Boolean) -> Unit,
@@ -190,6 +192,26 @@ fun RewardedScreen(
                                 modifier = Modifier.testTag("reward_mode_${mode.name.lowercase()}")
                             )
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Sadece Ödüllü Modu", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Açıkken normal banner, interstitial ve yönlendirme kapatması devre dışıdır.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = rewardedOnlyMode,
+                            onCheckedChange = onToggleRewardedOnly,
+                            modifier = Modifier.testTag("rewarded_only_mode_switch")
+                        )
                     }
 
                     Row(
