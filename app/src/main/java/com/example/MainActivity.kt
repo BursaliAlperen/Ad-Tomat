@@ -10,31 +10,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CardGiftcard
-import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.Science
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.rounded.CardGiftcard
-import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.Science
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -45,39 +28,26 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.service.AutoAdCloserService
 import com.example.service.FloatingBubbleService
-import com.example.ui.AdOverlayHost
-import com.example.ui.DashboardScreen
-import com.example.ui.FloatingControlBubbleOverlay
-import com.example.ui.MainViewModel
-import com.example.ui.RewardedScreen
-import com.example.ui.RulesLogScreen
-import com.example.ui.SandboxScreen
+import com.example.service.InstalledAppItem
+import com.example.service.TargetAppStore
+import com.example.ui.HomeScreen
+import com.example.ui.MobizenPreviewBubble
 import com.example.ui.theme.ReklamKapaticiTheme
-
-private enum class AppTab(
-    val route: String,
-    val labelRes: Int,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
-) {
-    DASHBOARD("dashboard", R.string.nav_dashboard, Icons.Rounded.Dashboard, Icons.Outlined.Dashboard),
-    SANDBOX("sandbox", R.string.nav_sandbox, Icons.Rounded.Science, Icons.Outlined.Science),
-    REWARDED("rewarded", R.string.nav_rewarded, Icons.Rounded.CardGiftcard, Icons.Outlined.CardGiftcard),
-    RULES("rules", R.string.nav_rules, Icons.Rounded.Tune, Icons.Outlined.Tune)
-}
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -85,7 +55,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             ReklamKapaticiTheme {
-                ReklamKapaticiApp()
+                RewardedHomeApp()
             }
         }
     }
@@ -93,37 +63,57 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReklamKapaticiApp(
-    viewModel: MainViewModel = viewModel()
-) {
+private fun RewardedHomeApp() {
     val context = LocalContext.current
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var currentTab by rememberSaveable { mutableStateOf(AppTab.REWARDED) }
+    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val systemAccessibilityRunning by AutoAdCloserService.isRunning.collectAsStateWithLifecycle()
-    val bubbleServiceRunning by FloatingBubbleService.isRunning.collectAsStateWithLifecycle()
+    val serviceRunning by AutoAdCloserService.isRunning.collectAsStateWithLifecycle()
+    val engineEnabled by AutoAdCloserService.engineEnabled.collectAsStateWithLifecycle()
+    val skippedCount by AutoAdCloserService.skippedCount.collectAsStateWithLifecycle()
+    val liveStatus by AutoAdCloserService.lastStatus.collectAsStateWithLifecycle()
+    val systemBubbleRunning by FloatingBubbleService.isRunning.collectAsStateWithLifecycle()
 
-    val systemAccessibilityActive = systemAccessibilityRunning || remember(currentTab) {
-        isSystemAccessibilityEnabledForPackage(context)
-    }
-    val overlayPermissionGranted = remember(currentTab, bubbleServiceRunning) {
-        Settings.canDrawOverlays(context)
+    var accessibilityGranted by remember { mutableStateOf(isSystemAccessibilityEnabledForPackage(context)) }
+    var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var showPreviewBubble by remember { mutableStateOf(false) }
+
+    var installedApps by remember { mutableStateOf<List<InstalledAppItem>>(emptyList()) }
+    var isLoadingApps by remember { mutableStateOf(true) }
+    var selectedPackages by remember { mutableStateOf(TargetAppStore.loadSelectedPackages(context)) }
+    var autoClickWatchAd by remember { mutableStateOf(TargetAppStore.loadAutoClickWatchAd(context)) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    fun reloadPermissions() {
+        accessibilityGranted = isSystemAccessibilityEnabledForPackage(context) || serviceRunning
+        overlayGranted = Settings.canDrawOverlays(context)
     }
 
-    LaunchedEffect(state.config.enabled) {
-        AutoAdCloserService.setEngineEnabled(state.config.enabled)
+    fun reloadApps() {
+        scope.launch {
+            isLoadingApps = true
+            val apps = withContext(Dispatchers.IO) { TargetAppStore.queryLaunchableApps(context) }
+            installedApps = apps
+            isLoadingApps = false
+        }
     }
 
-    LaunchedEffect(state.rewardedOnlyMode) {
-        AutoAdCloserService.setRewardedOnlyMode(state.rewardedOnlyMode)
+    // Ayarlardan geri dönünce izinleri anında yenile
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        reloadPermissions()
     }
 
-    LaunchedEffect(state.statusBannerMessage) {
-        val message = state.statusBannerMessage
-        if (message != null) {
-            snackbarHostState.showSnackbar(message)
-            viewModel.consumeStatusBanner()
+    LaunchedEffect(Unit) {
+        AutoAdCloserService.setRewardedOnlyMode(true)
+        AutoAdCloserService.setSelectedPackages(selectedPackages)
+        AutoAdCloserService.setAutoClickWatchAd(autoClickWatchAd)
+        reloadPermissions()
+        reloadApps()
+    }
+
+    LaunchedEffect(systemBubbleRunning) {
+        if (systemBubbleRunning) {
+            showPreviewBubble = false
         }
     }
 
@@ -137,196 +127,138 @@ private fun ReklamKapaticiApp(
         Unit
     }
 
-    val toggleSystemBubble = {
-        if (!Settings.canDrawOverlays(context)) {
-            runCatching {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:${context.packageName}")
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
+    val openOverlaySettings = {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+        Unit
+    }
+
+    val toggleBubble = {
+        val hasOverlay = Settings.canDrawOverlays(context)
+        overlayGranted = hasOverlay
+        if (systemBubbleRunning) {
+            context.stopService(Intent(context, FloatingBubbleService::class.java))
+            scope.launch { snackbarHostState.showSnackbar("Baloncuk kapatıldı.") }
+        } else if (hasOverlay) {
+            val started = runCatching {
+                context.startService(Intent(context, FloatingBubbleService::class.java))
+            }.isSuccess
+            if (started) {
+                showPreviewBubble = false
+                scope.launch { snackbarHostState.showSnackbar("Yüzen baloncuk açıldı. Kapatmak için X üzerine sürükleyin.") }
             }
         } else {
-            val svcIntent = Intent(context, FloatingBubbleService::class.java)
-            if (bubbleServiceRunning) {
-                context.stopService(svcIntent)
-            } else {
-                context.startService(svcIntent)
+            // İzin henüz yoksa ayarlara yönlendir + uygulama içi önizleme baloncuğunu göster
+            showPreviewBubble = !showPreviewBubble
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    if (showPreviewBubble) {
+                        "Önizleme baloncuk açık. Oyunlarda görmek için 'Üstte Gösterme' iznini verin."
+                    } else {
+                        "Önizleme baloncuk kapatıldı."
+                    }
+                )
             }
+            openOverlaySettings()
         }
         Unit
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = maxWidth >= 600.dp
-
-            Scaffold(
-                contentWindowInsets = WindowInsets.safeDrawing,
-                topBar = {
-                    CenterAlignedTopAppBar(
-                        title = {
-                            Text(
-                                text = stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                        },
-                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.surface
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleLarge
                         )
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
                     )
-                },
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                bottomBar = {
-                    if (!useRail) {
-                        NavigationBar {
-                            AppTab.entries.forEach { tab ->
-                                val selected = currentTab == tab
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { currentTab = tab },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = stringResource(tab.labelRes)
-                                        )
-                                    },
-                                    label = { Text(stringResource(tab.labelRes)) },
-                                    modifier = Modifier.testTag("nav_${tab.route}")
-                                )
-                            }
+                )
+            },
+            snackbarHost = { SnackbarHost(snackbarHostState) }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                HomeScreen(
+                    engineEnabled = engineEnabled,
+                    accessibilityGranted = accessibilityGranted,
+                    overlayGranted = overlayGranted,
+                    bubbleActive = systemBubbleRunning || showPreviewBubble,
+                    autoClickWatchAd = autoClickWatchAd,
+                    skippedCount = skippedCount,
+                    liveStatus = liveStatus,
+                    installedApps = installedApps,
+                    selectedPackages = selectedPackages,
+                    searchQuery = searchQuery,
+                    isLoadingApps = isLoadingApps,
+                    onToggleEngine = { enabled ->
+                        AutoAdCloserService.setEngineEnabled(enabled)
+                    },
+                    onToggleBubble = toggleBubble,
+                    onToggleAutoClickWatchAd = { enabled ->
+                        autoClickWatchAd = enabled
+                        TargetAppStore.saveAutoClickWatchAd(context, enabled)
+                        AutoAdCloserService.setAutoClickWatchAd(enabled)
+                    },
+                    onOpenAccessibilitySettings = openAccessibilitySettings,
+                    onOpenOverlaySettings = openOverlaySettings,
+                    onSearchChange = { searchQuery = it },
+                    onToggleAppSelection = { pkg ->
+                        val next = if (pkg in selectedPackages) {
+                            selectedPackages - pkg
+                        } else {
+                            selectedPackages + pkg
                         }
-                    }
-                }
-            ) { innerPadding ->
-                Row(
+                        selectedPackages = next
+                        TargetAppStore.saveSelectedPackages(context, next)
+                        AutoAdCloserService.setSelectedPackages(next)
+                    },
+                    onClearSelectedApps = {
+                        selectedPackages = emptySet()
+                        TargetAppStore.saveSelectedPackages(context, emptySet())
+                        AutoAdCloserService.setSelectedPackages(emptySet())
+                    },
+                    onRefreshApps = { reloadApps() },
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    if (useRail) {
-                        NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                            AppTab.entries.forEach { tab ->
-                                val selected = currentTab == tab
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = { currentTab = tab },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = stringResource(tab.labelRes)
-                                        )
-                                    },
-                                    label = { Text(stringResource(tab.labelRes)) },
-                                    modifier = Modifier.testTag("rail_${tab.route}")
-                                )
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.TopCenter
-                    ) {
-                        val contentModifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 760.dp)
-
-                        when (currentTab) {
-                            AppTab.DASHBOARD -> DashboardScreen(
-                                state = state,
-                                systemAccessibilityActive = systemAccessibilityActive,
-                                overlayPermissionGranted = overlayPermissionGranted,
-                                bubbleServiceRunning = bubbleServiceRunning,
-                                onToggleEngine = viewModel::toggleEngineEnabled,
-                                onOpenAccessibilitySettings = openAccessibilitySettings,
-                                onToggleSystemBubble = toggleSystemBubble,
-                                onLaunchScenario = viewModel::launchScenario,
-                                onBlacklistDecision = viewModel::blacklistDecision,
-                                onNavigateToSandbox = { currentTab = AppTab.SANDBOX },
-                                onNavigateToLogs = { currentTab = AppTab.RULES },
-                                modifier = contentModifier
-                            )
-
-                            AppTab.SANDBOX -> SandboxScreen(
-                                state = state,
-                                onSelectScenario = viewModel::selectScenarioForInspector,
-                                onLaunchScenario = viewModel::launchScenario,
-                                onRunRedirectTest = viewModel::runRedirectRescueTest,
-                                onSimulateUserExit = viewModel::simulateUserDeliberateExit,
-                                onRunOcrFallbackTest = viewModel::runVisionOcrFallbackTest,
-                                onRunAntiLoopTest = viewModel::runAntiLoopSpamTest,
-                                onToggleTeachMode = viewModel::toggleTeachMode,
-                                modifier = contentModifier
-                            )
-
-                            AppTab.REWARDED -> RewardedScreen(
-                                snapshot = state.rewardedSnapshot,
-                                rewardedOnlyMode = state.rewardedOnlyMode,
-                                taughtButtons = state.taughtRewardButtons,
-                                onToggleRewardedOnly = viewModel::setRewardedOnlyMode,
-                                onToggleEnabled = viewModel::setRewardedEnabled,
-                                onSelectMode = viewModel::setRewardedMode,
-                                onToggleAskConfirm = viewModel::setRewardedAskConfirm,
-                                onUpdateDailyLimit = viewModel::setRewardedDailyLimit,
-                                onRunFullFlow = { viewModel.runRewardedFullFlow() },
-                                onRunMediumScorePrompt = viewModel::runRewardedMediumScorePromptTest,
-                                onRunPurchaseBlacklistTest = viewModel::runRewardedPurchaseBlacklistTest,
-                                onRunBannerGuardTest = viewModel::runRewardedBannerGuardTest,
-                                onRunNoRewardTest = viewModel::runRewardedNoRewardVerifyTest,
-                                onTeachButton = viewModel::teachSampleRewardButton,
-                                onRemoveTaught = viewModel::removeTaughtRewardButton,
-                                onResetStats = viewModel::resetRewardedStats,
-                                modifier = contentModifier
-                            )
-
-                            AppTab.RULES -> RulesLogScreen(
-                                state = state,
-                                onSelectProfile = viewModel::selectProfile,
-                                onToggleAutoProfile = viewModel::toggleAutoProfile,
-                                onToggleOcrFallback = viewModel::toggleOcrFallback,
-                                onSetFilter = viewModel::setDecisionFilter,
-                                onBlacklistDecision = viewModel::blacklistDecision,
-                                onRemoveBlacklistRule = viewModel::removeBlacklistRule,
-                                onClearMemory = viewModel::clearCloseMemory,
-                                onAddMarker = viewModel::addMarker,
-                                onRemoveMarker = viewModel::removeMarker,
-                                onResetDefaults = viewModel::resetDefaults,
-                                onClearLogs = viewModel::clearLogs,
-                                modifier = contentModifier
-                            )
-                        }
-                    }
-                }
+                        .widthIn(max = 720.dp)
+                )
             }
         }
 
-        // Uygulama içi sürüklenebilir, kenara yapışan akıllı kontrol baloncuğu
-        FloatingControlBubbleOverlay(
-            engineEnabled = state.config.enabled,
-            teachModeActive = state.teachModeActive,
-            rewardedEnabled = state.rewardedSnapshot.enabled,
-            rewardedMode = state.rewardedSnapshot.mode,
-            rewardedBubbleLabel = state.rewardedSnapshot.activeBubbleLabel,
-            pendingRewardConfirm = state.rewardedSnapshot.pendingConfirmMatch,
-            recentDecisions = state.smartDecisions,
-            onSingleTapPauseResume = { viewModel.toggleEngineEnabled(!state.config.enabled) },
-            onQuickPause15s = viewModel::quickPause15Seconds,
-            onToggleTeachMode = viewModel::toggleTeachMode,
-            onToggleRewardedEnabled = viewModel::setRewardedEnabled,
-            onToggleRewardedMode = viewModel::toggleRewardedMode,
-            onTeachRewardButton = viewModel::teachSampleRewardButton,
-            onConfirmRewardClick = viewModel::confirmPendingRewardClick,
-            onDismissRewardConfirm = viewModel::dismissPendingRewardConfirm
-        )
-
-        // Uygulama içi simüle reklam penceresi ve Öğretme Modu katmanı
-        AdOverlayHost(
-            overlayState = state.activeOverlay,
-            teachModeActive = state.teachModeActive,
-            onManualClose = viewModel::onOverlayManualClose
+        // Uygulama içi Mobizen tarzı baloncuk (sistem baloncuk kapalıyken önizleme olarak)
+        MobizenPreviewBubble(
+            visible = showPreviewBubble && !systemBubbleRunning,
+            engineEnabled = engineEnabled,
+            onToggleEnabled = {
+                val next = !engineEnabled
+                AutoAdCloserService.setEngineEnabled(next)
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (next) "Ödüllü oto-geçme aktif." else "Ödüllü oto-geçme duraklatıldı."
+                    )
+                }
+            },
+            onDismiss = {
+                showPreviewBubble = false
+                scope.launch { snackbarHostState.showSnackbar("Baloncuk kapatıldı.") }
+            }
         )
     }
 }

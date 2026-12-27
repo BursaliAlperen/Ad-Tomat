@@ -68,6 +68,31 @@ class RewardedAdNetworkDetector {
         }
     }
 
+    /**
+     * Küçük banner alt barı ile tam ekran ödüllü reklam/end-card penceresini (ör: yatay ekran
+     * "Google reklamları" + "Yükleyin" ekranı) alan oranına göre ayırır.
+     */
+    fun isFullscreenAdOverlay(root: UiNode, screenWidth: Int, screenHeight: Int): Boolean {
+        val safeW = screenWidth.coerceAtLeast(1).toLong()
+        val safeH = screenHeight.coerceAtLeast(1).toLong()
+        val screenArea = safeW * safeH
+        val rootArea = root.bounds.width.coerceAtLeast(0).toLong() * root.bounds.height.coerceAtLeast(0).toLong()
+        val coversScreen = rootArea >= (screenArea * 60L) / 100L
+        if (!coversScreen) return false
+
+        val texts = collectAllText(root).map(AdTextPatterns::normalize)
+        val hasAdFooter = texts.any { t ->
+            AdTextPatterns.BANNER_FOOTER_PATTERNS.any { t.contains(AdTextPatterns.normalize(it)) }
+        }
+        val hasStoreCta = texts.any { t ->
+            t.contains("yukleyin") || t.contains("install") || t.contains("download") || t.contains("indir")
+        }
+        val hasRewardCue = texts.any { t ->
+            t.contains("odul") || t.contains("reward") || t.contains("skip") || t.contains("atla") || t.contains("reklami kapat")
+        }
+        return hasAdFooter || hasStoreCta || hasRewardCue
+    }
+
     fun assessWindow(
         packageName: String,
         activityName: String,

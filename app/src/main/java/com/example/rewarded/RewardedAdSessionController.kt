@@ -297,27 +297,88 @@ class RewardedAdSessionController(
 
     /**
      * Sağ üst → sol üst → sağ alt → sol alt köşe önceliği ile görünür kapatma/skip düğümünü bulur.
+     * "Geri bildirim gönderin", "Neden bu reklam?", "Yükleyin" ve ses/mute düğmelerini kesin olarak dışlar.
      */
-    fun findPrioritizedCloseOrSkipNode(root: UiNode, screenWidth: Int = 1080, screenHeight: Int = 2400): UiNode? {
-        val candidates = mutableListOf<UiNode>()
+    fun findPrioritizedCloseOrSkipNode(
+        root: UiNode,
+        screenWidth: Int = 1080,
+        screenHeight: Int = 2400,
+        allowCornerIconFallback: Boolean = false
+    ): UiNode? {
+        val exactCandidates = mutableListOf<UiNode>()
+        val cornerIconCandidates = mutableListOf<UiNode>()
+        val safeW = screenWidth.coerceAtLeast(320)
+        val safeH = screenHeight.coerceAtLeast(320)
+        val cornerEdgeX = (safeW * 0.22f).toInt().coerceAtLeast(140)
+        val cornerEdgeY = (safeH * 0.24f).toInt().coerceAtLeast(140)
+        val maxIconPx = (minOf(safeW, safeH) * 0.16f).toInt().coerceIn(110, 210)
+        val minIconPx = 18
+
+        fun isInCornerZone(node: UiNode): Boolean {
+            val cx = (node.bounds.left + node.bounds.right) / 2
+            val cy = (node.bounds.top + node.bounds.bottom) / 2
+            val nearLeft = cx <= cornerEdgeX
+            val nearRight = cx >= safeW - cornerEdgeX
+            val nearTop = cy <= cornerEdgeY
+            val nearBottom = cy >= safeH - cornerEdgeY
+            return (nearLeft || nearRight) && (nearTop || nearBottom)
+        }
+
+        fun matchesCloseText(label: String): Boolean {
+            val trimmed = label.trim()
+            if (trimmed.isEmpty() || trimmed.length > 28) return false
+            val normLabel = AdTextPatterns.normalize(trimmed)
+            return AdTextPatterns.CLOSE_OR_SKIP_PATTERNS.any { pat ->
+                if (pat.length == 1) {
+                    trimmed == pat || trimmed.equals(pat, ignoreCase = pat.equals("x", ignoreCase = true))
+                } else {
+                    val normPat = AdTextPatterns.normalize(pat)
+                    normLabel == normPat || Regex("""\b${Regex.escape(normPat)}\b""").containsMatchIn(normLabel)
+                }
+            }
+        }
+
+        fun matchesCloseId(resourceId: String): Boolean {
+            val idLower = resourceId.lowercase()
+            if (idLower.isEmpty() || idLower.startsWith("node_")) return false
+            val tail = idLower.substringAfterLast('/')
+            return tail == "close" || tail == "skip" || tail == "cbb" ||
+                AdTextPatterns.CLOSE_RESOURCE_ID_TOKENS.any { tail.contains(it) }
+        }
+
         fun walk(node: UiNode) {
             val label = listOfNotNull(node.text, node.contentDescription).joinToString(" ").trim()
-            val matchesText = label.isNotEmpty() && AdTextPatterns.CLOSE_OR_SKIP_PATTERNS.any { pat ->
-                if (pat.length == 1) label == pat else AdTextPatterns.normalize(label).contains(AdTextPatterns.normalize(pat))
-            }
-            if (node.isClickable && matchesText && node.bounds.width > 0 && node.bounds.height > 0) {
-                candidates += node
+            val excluded = AdTextPatterns.isLikelyExcludedNonClose(label, node.id)
+            val hasBounds = node.bounds.width > 0 && node.bounds.height > 0
+
+            if (!excluded && hasBounds && node.isClickable) {
+                if (matchesCloseText(label) || matchesCloseId(node.id)) {
+                    exactCandidates += node
+                } else if (allowCornerIconFallback &&
+                    label.isEmpty() &&
+                    node.className in setOf("ImageView", "ImageButton", "Button", "View") &&
+                    node.bounds.width in minIconPx..maxIconPx &&
+                    node.bounds.height in minIconPx..maxIconPx &&
+                    isInCornerZone(node)
+                ) {
+                    val ratio = node.bounds.width.toFloat() / node.bounds.height.toFloat()
+                    if (ratio in 0.45f..2.2f) {
+                        cornerIconCandidates += node
+                    }
+                }
             }
             node.children.forEach(::walk)
         }
         walk(root)
+
+        val candidates = exactCandidates.ifEmpty { cornerIconCandidates }
         if (candidates.isEmpty()) return null
 
         val cornerTargets = listOf(
-            screenWidth to 0,               // 1. Sağ üst
-            0 to 0,                         // 2. Sol üst
-            screenWidth to screenHeight,    // 3. Sağ alt
-            0 to screenHeight               // 4. Sol alt
+            safeW to 0,             // 1. Sağ üst
+            0 to 0,                 // 2. Sol üst
+            0 to safeH,             // 3. Sol alt (Google reklamları alt bar sol ← oku)
+            safeW to safeH          // 4. Sağ alt
         )
 
         return candidates.minByOrNull { node ->

@@ -40,12 +40,23 @@ object AdTextPatterns {
     val CLOSE_OR_SKIP_PATTERNS: List<String> = listOf(
         "Close",
         "Kapat",
+        "Reklamı Kapat",
         "Skip",
+        "Skip Ad",
         "Atla",
+        "Reklamı Atla",
         "Geç",
+        "Dismiss",
         "×",
         "X",
+        "x",
         "✕",
+        "✖",
+        "╳",
+        "←",
+        "→",
+        "»",
+        "›",
         "Geri",
         "Devam",
         "Continue",
@@ -54,6 +65,59 @@ object AdTextPatterns {
         "Reward",
         "Done",
         "Tamam"
+    )
+
+    val CLOSE_RESOURCE_ID_TOKENS: List<String> = listOf(
+        "close_button",
+        "close_btn",
+        "btn_close",
+        "iv_close",
+        "img_close",
+        "mraid_close",
+        "skip_button",
+        "skip_btn",
+        "btn_skip",
+        "al_skip",
+        "ia_clickable_close_button",
+        "skip_ad_button",
+        "ad_close",
+        "dismiss_button",
+        "reward_close",
+        "close_icon",
+        "mbridge_video_common_alertview_close_btn"
+    )
+
+    /**
+     * Reklam kapatma düğmesi sanılmaması gereken CTA, ses ve Google geri bildirim metinleri.
+     */
+    val NON_CLOSE_EXCLUSION_PATTERNS: List<String> = listOf(
+        "geri bildirim",
+        "send feedback",
+        "feedback",
+        "neden bu reklam",
+        "why this ad",
+        "adchoices",
+        "google reklamlari",
+        "yukleyin",
+        "yukle",
+        "install",
+        "download",
+        "indir",
+        "play now",
+        "oyna",
+        "satin al",
+        "buy now",
+        "abone ol",
+        "subscribe",
+        "learn more",
+        "daha fazla",
+        "mute",
+        "unmute",
+        "volume",
+        "audio",
+        "sound",
+        "speaker",
+        "sessiz"
     )
 
     val CLAIM_REWARD_PATTERNS: List<String> = listOf(
@@ -72,6 +136,7 @@ object AdTextPatterns {
         "Başarılı",
         "Tebrikler",
         "Ödül verildi",
+        "Ödül alındı",
         "You earned"
     )
 
@@ -82,11 +147,14 @@ object AdTextPatterns {
     )
 
     val OCR_CLOSE_SKIP_TOKENS: List<String> = listOf(
-        "×", "X", "✕", "Close", "Kapat", "Skip", "Atla", "Geç"
+        "×", "X", "✕", "←", "→", "»", "Close", "Kapat", "Skip", "Atla", "Geç"
     )
 
     private val countdownRegexPrimary = Regex("""(\d+)\s*(s|sn|sec|saniye)\b""", RegexOption.IGNORE_CASE)
-    private val countdownRegexPrefix = Regex("""(?:skip in|reklamı kapat\s*\()\s*(\d+)""", RegexOption.IGNORE_CASE)
+    private val countdownRegexPrefix = Regex(
+        """(?:skip in|close in|reward in|reklamı kapat\s*\(|kapatmak için|ödül için)\s*(\d+)""",
+        RegexOption.IGNORE_CASE
+    )
 
     /**
      * "Skip in 5", "5 saniye sonra atla", "Reklamı kapat (5)" gibi metinlerden
@@ -103,6 +171,23 @@ object AdTextPatterns {
             return matchPrimary.groupValues[1].toIntOrNull()?.takeIf { it in 1..180 }
         }
         return null
+    }
+
+    fun isLikelyExcludedNonClose(rawText: String?, resourceId: String?): Boolean {
+        val normText = normalize(rawText.orEmpty())
+        val normId = resourceId.orEmpty().lowercase()
+        if (normText.isNotEmpty()) {
+            if (NON_CLOSE_EXCLUSION_PATTERNS.any { normText.contains(normalize(it)) }) {
+                return true
+            }
+        }
+        if (normId.isNotEmpty()) {
+            val idExclusions = listOf("mute", "volume", "audio", "sound", "speaker", "install", "download", "cta", "feedback", "adchoices", "info")
+            if (idExclusions.any { normId.contains(it) }) {
+                return true
+            }
+        }
+        return false
     }
 
     fun normalize(value: String): String {

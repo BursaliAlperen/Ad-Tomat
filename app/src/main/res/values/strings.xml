@@ -57,4 +57,24 @@
     <string name="cd_back">Geri</string>
     <string name="cd_hero_banner">Radar koruma arka planı</string>
     <string name="cd_toggle_engine">Algılama motorunu aç veya kapat</string>
+    <string name="cd_dismiss_bubble">Baloncuğu kapatma hedefi</string>
+
+    <!-- Single Home Screen -->
+    <string name="home_rewarded_only_badge">SADECE ÖDÜLLÜ REKLAM</string>
+    <string name="home_permissions_title">İzinler</string>
+    <string name="perm_accessibility_title">Erişilebilirlik Servisi</string>
+    <string name="perm_accessibility_desc">Seçili oyunlardaki ödüllü reklamları algılayıp geçmek için gerekli.</string>
+    <string name="perm_overlay_title">Üstte Gösterme</string>
+    <string name="perm_overlay_desc">Mobizen tarzı yüzen baloncuğu oyunların üstünde göstermek için gerekli.</string>
+    <string name="opt_auto_watch_title">Reklam İzle butonuna da oto tıkla</string>
+    <string name="opt_auto_watch_desc">Kapalıyken sadece açılan ödüllü reklamları otomatik geçer/kapatır.</string>
+    <string name="btn_start_bubble">Baloncuğu Başlat</string>
+    <string name="btn_stop_bubble">Baloncuğu Kapat</string>
+    <string name="home_bubble_hint">Baloncuğu sürükleyin · Kapatmak için alttaki X üzerine bırakın · Tek tık duraklatır</string>
+    <string name="home_apps_title">Hedef Uygulamalar</string>
+    <string name="home_apps_none_selected">En az bir oyun veya uygulama seçin</string>
+    <string name="home_apps_search_hint">Uygulama veya paket ara (ör: Blobs)</string>
+    <string name="bubble_closed_toast">Baloncuk kapatıldı.</string>
+    <string name="bubble_resumed_toast">Ödüllü oto-geçme aktif.</string>
+    <string name="bubble_paused_toast">Ödüllü oto-geçme duraklatıldı.</string>
 </resources>

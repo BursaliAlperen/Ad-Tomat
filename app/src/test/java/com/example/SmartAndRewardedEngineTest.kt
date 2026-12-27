@@ -184,4 +184,61 @@ class SmartAndRewardedEngineTest {
         ctrl.enforceBatteryGuard(10)
         assertFalse(ctrl.snapshot.value.enabled)
     }
+
+    @Test
+    fun `landscape google rewarded overlay ignores feedback install mute and clicks left arrow`() {
+        val ctrl = RewardedAdSessionController()
+        val nd = RewardedAdNetworkDetector()
+
+        val landscapeAd = UiNode(
+            id = "root",
+            className = "FrameLayout",
+            bounds = NodeRect(0, 0, 2400, 1080),
+            children = listOf(
+                UiNode("mute_btn", "ImageButton", contentDescription = "Mute audio", isClickable = true, bounds = NodeRect(72, 48, 152, 128)),
+                UiNode("install_btn", "Button", text = "Yükleyin", isClickable = true, bounds = NodeRect(1520, 420, 2120, 560)),
+                UiNode("google_label", "TextView", text = "Google reklamları", bounds = NodeRect(1020, 860, 1380, 910)),
+                UiNode("feedback_btn", "Button", text = "Geri bildirim gönderin", isClickable = true, bounds = NodeRect(880, 920, 1210, 990)),
+                UiNode("why_btn", "Button", text = "Neden bu reklam?", isClickable = true, bounds = NodeRect(1230, 920, 1560, 990)),
+                UiNode("left_dismiss_arrow", "ImageButton", text = "←", isClickable = true, bounds = NodeRect(24, 860, 84, 920))
+            )
+        )
+
+        assertTrue(nd.isFullscreenAdOverlay(landscapeAd, 2400, 1080))
+        val chosen = ctrl.findPrioritizedCloseOrSkipNode(landscapeAd, screenWidth = 2400, screenHeight = 1080, allowCornerIconFallback = true)
+        assertNotNull(chosen)
+        assertEquals("left_dismiss_arrow", chosen?.id)
+    }
+
+    @Test
+    fun `close finder never clicks feedback button even when no arrow exists`() {
+        val ctrl = RewardedAdSessionController()
+        val trapTree = UiNode(
+            id = "root",
+            className = "FrameLayout",
+            bounds = NodeRect(0, 0, 2400, 1080),
+            children = listOf(
+                UiNode("feedback_btn", "Button", text = "Geri bildirim gönderin", isClickable = true, bounds = NodeRect(880, 920, 1210, 990)),
+                UiNode("install_btn", "Button", text = "Yükleyin", isClickable = true, bounds = NodeRect(1520, 420, 2120, 560)),
+                UiNode("mute_btn", "ImageButton", contentDescription = "Volume Mute", isClickable = true, bounds = NodeRect(40, 40, 110, 110))
+            )
+        )
+        val chosen = ctrl.findPrioritizedCloseOrSkipNode(trapTree, screenWidth = 2400, screenHeight = 1080, allowCornerIconFallback = true)
+        assertNull(chosen)
+    }
+
+    @Test
+    fun `close finder matches empty-text sdk close button by resource id`() {
+        val ctrl = RewardedAdSessionController()
+        val sdkTree = UiNode(
+            id = "root",
+            className = "FrameLayout",
+            bounds = NodeRect(0, 0, 2400, 1080),
+            children = listOf(
+                UiNode("com.applovin:id/al_skip_button", "ImageView", isClickable = true, bounds = NodeRect(2280, 36, 2364, 120))
+            )
+        )
+        val chosen = ctrl.findPrioritizedCloseOrSkipNode(sdkTree, screenWidth = 2400, screenHeight = 1080)
+        assertEquals("com.applovin:id/al_skip_button", chosen?.id)
+    }
 }

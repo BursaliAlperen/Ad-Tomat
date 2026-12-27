@@ -3,33 +3,62 @@ package com.example.service
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.TextView
 import android.widget.Toast
+import com.example.MainActivity
 import com.example.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
- * Sistem üstünde yüzen (SYSTEM_ALERT_WINDOW) sürüklenebilir, kenara yapışan kontrol baloncuğu servisi.
- * İzin verilmemişse güvenli biçimde kapanır.
+ * Mobizen tarzı sistem üstünde yüzen (SYSTEM_ALERT_WINDOW), sürüklenebilir,
+ * kenara yapışan ve alt ortadaki "X" hedefine sürükleyince kapanan kontrol baloncuğu.
+ * Sadece ödüllü reklam oto-geçme motorunu kontrol eder.
  */
 class FloatingBubbleService : Service() {
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     private var windowManager: WindowManager? = null
-    private var bubbleView: View? = null
-    private var params: WindowManager.LayoutParams? = null
+    private var bubbleContainer: FrameLayout? = null
+    private var bubbleIconBg: GradientDrawable? = null
+    private var statusDotBg: GradientDrawable? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+
+    private var dismissContainer: FrameLayout? = null
+    private var dismissCircle: FrameLayout? = null
+    private var dismissCircleBg: GradientDrawable? = null
+    private var dismissParams: WindowManager.LayoutParams? = null
+
+    private var bubbleSizePx = 0
+    private var dismissSizePx = 0
+    private var edgeMarginPx = 0
+    private var dismissBottomMarginPx = 0
+    private var isOverDismissTarget = false
+    private var lastTapUpMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -41,38 +70,133 @@ class FloatingBubbleService : Service() {
             return
         }
 
-        windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
-        val sizePx = (56 * resources.displayMetrics.density).toInt()
+        val density = resources.displayMetrics.density
+        bubbleSizePx = (58f * density).toInt()
+        dismissSizePx = (66f * density).toInt()
+        edgeMarginPx = (12f * density).toInt()
+        dismissBottomMarginPx = (44f * density).toInt()
 
-        val iconView = ImageView(this).apply {
-            setImageResource(R.drawable.ic_launcher_foreground)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#006B58"))
-                setStroke(4, Color.parseColor("#4DE0BD"))
-            }
-            alpha = 0.86f
-            contentDescription = getString(R.string.cd_shield_status)
-            setPadding(16, 16, 16, 16)
+        windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
+        if (windowManager == null) {
+            stopSelf()
+            return
         }
 
-        val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val layoutParams = WindowManager.LayoutParams(
-            sizePx,
-            sizePx,
-            layoutType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        // 1. Alt ortadaki Mobizen tarzı X kapatma hedefi (başta gizli)
+        dismissCircleBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#CC1F2422"))
+            setStroke((2f * density).toInt(), Color.parseColor("#B3FFFFFF"))
+        }
+
+        val dismissIcon = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+            gravity = Gravity.CENTER
+            contentDescription = getString(R.string.cd_dismiss_bubble)
+        }
+
+        dismissCircle = FrameLayout(this).apply {
+            background = dismissCircleBg
+            addView(
+                dismissIcon,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
+        dismissContainer = FrameLayout(this).apply {
+            alpha = 0f
+            visibility = View.GONE
+            addView(
+                dismissCircle,
+                FrameLayout.LayoutParams(dismissSizePx, dismissSizePx, Gravity.CENTER)
+            )
+        }
+
+        val dismissBoxPx = (96f * density).toInt()
+        dismissParams = WindowManager.LayoutParams(
+            dismissBoxPx,
+            dismissBoxPx,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dismissBottomMarginPx
+        }
+
+        // 2. Mobizen tarzı yuvarlak yüzen baloncuk
+        bubbleIconBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#006B58"))
+            setStroke((2.5f * density).toInt(), Color.parseColor("#7BF8DA"))
+        }
+
+        val iconView = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher_foreground)
+            background = bubbleIconBg
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            val pad = (8f * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            contentDescription = getString(R.string.cd_shield_status)
+        }
+
+        statusDotBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#4DE0BD"))
+            setStroke((1.5f * density).toInt(), Color.parseColor("#070F0D"))
+        }
+
+        val dotSizePx = (14f * density).toInt()
+        val statusDot = View(this).apply {
+            background = statusDotBg
+        }
+
+        bubbleContainer = FrameLayout(this).apply {
+            alpha = 0.90f
+            elevation = 10f * density
+            addView(
+                iconView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+            addView(
+                statusDot,
+                FrameLayout.LayoutParams(dotSizePx, dotSizePx, Gravity.TOP or Gravity.END).apply {
+                    topMargin = (2f * density).toInt()
+                    marginEnd = (2f * density).toInt()
+                }
+            )
+        }
+
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+
+        bubbleParams = WindowManager.LayoutParams(
+            bubbleSizePx,
+            bubbleSizePx,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = resources.displayMetrics.widthPixels - sizePx - 24
-            y = resources.displayMetrics.heightPixels / 2
+            x = (screenW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+            y = (screenH / 2 - bubbleSizePx / 2).coerceAtLeast((80f * density).toInt())
         }
 
         var startX = 0
@@ -80,63 +204,209 @@ class FloatingBubbleService : Service() {
         var touchX = 0f
         var touchY = 0f
         var moved = false
+        val touchSlopPx = (10f * density).toInt()
 
-        iconView.setOnTouchListener { view, event ->
-            when (event.action) {
+        bubbleContainer?.setOnTouchListener { view, event ->
+            val lp = bubbleParams ?: return@setOnTouchListener false
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = layoutParams.x
-                    startY = layoutParams.y
+                    startX = lp.x
+                    startY = lp.y
                     touchX = event.rawX
                     touchY = event.rawY
                     moved = false
-                    view.alpha = 1f
+                    isOverDismissTarget = false
+                    view.animate().alpha(1f).scaleX(1.06f).scaleY(1.06f).setDuration(90).start()
                     true
                 }
+
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - touchX).toInt()
                     val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) moved = true
-                    layoutParams.x = startX + dx
-                    layoutParams.y = startY + dy
-                    windowManager?.updateViewLayout(view, layoutParams)
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    view.alpha = 0.86f
-                    if (!moved) {
-                        val nextEnabled = !AutoAdCloserService.engineEnabled.value
-                        AutoAdCloserService.setEngineEnabled(nextEnabled)
-                        Toast.makeText(
-                            this,
-                            if (nextEnabled) "Smart Engine Devam Ediyor" else "Smart Engine Duraklatıldı",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    } else {
-                        val screenW = resources.displayMetrics.widthPixels
-                        layoutParams.x = if (layoutParams.x + sizePx / 2 < screenW / 2) 24 else screenW - sizePx - 24
-                        windowManager?.updateViewLayout(view, layoutParams)
+                    if (!moved && (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx)) {
+                        moved = true
+                        showDismissTarget()
+                    }
+                    if (moved) {
+                        val curW = resources.displayMetrics.widthPixels
+                        val curH = resources.displayMetrics.heightPixels
+                        lp.x = (startX + dx).coerceIn(0, (curW - bubbleSizePx).coerceAtLeast(0))
+                        lp.y = (startY + dy).coerceIn(0, (curH - bubbleSizePx).coerceAtLeast(0))
+
+                        val hovering = isInsideDismissZone(lp.x, lp.y, curW, curH, density)
+                        if (hovering != isOverDismissTarget) {
+                            isOverDismissTarget = hovering
+                            updateDismissHoverVisual(hovering, density)
+                            if (hovering) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        }
+                        if (hovering) {
+                            lp.x = (curW / 2 - bubbleSizePx / 2)
+                            lp.y = curH - dismissBottomMarginPx - (dismissBoxPx / 2) - (bubbleSizePx / 2)
+                        }
+                        runCatching { windowManager?.updateViewLayout(view, lp) }
                     }
                     true
                 }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    view.animate().alpha(0.90f).scaleX(1f).scaleY(1f).setDuration(120).start()
+                    if (moved) {
+                        hideDismissTarget()
+                        if (isOverDismissTarget && event.actionMasked == MotionEvent.ACTION_UP) {
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            Toast.makeText(this, getString(R.string.bubble_closed_toast), Toast.LENGTH_SHORT).show()
+                            stopSelf()
+                            return@setOnTouchListener true
+                        }
+                        snapToNearestEdge(view, lp)
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapUpMs < 320L) {
+                            lastTapUpMs = 0L
+                            openMainApp()
+                        } else {
+                            lastTapUpMs = now
+                            val nextEnabled = !AutoAdCloserService.engineEnabled.value
+                            AutoAdCloserService.setEngineEnabled(nextEnabled)
+                            Toast.makeText(
+                                this,
+                                if (nextEnabled) getString(R.string.bubble_resumed_toast) else getString(R.string.bubble_paused_toast),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    true
+                }
+
                 else -> false
             }
         }
 
+        // Canlı motor durumuna göre baloncuk rengini güncelle
+        serviceScope.launch {
+            AutoAdCloserService.engineEnabled.collect { enabled ->
+                applyBubbleVisualState(enabled)
+            }
+        }
+
         runCatching {
-            windowManager?.addView(iconView, layoutParams)
-            bubbleView = iconView
-            params = layoutParams
+            dismissContainer?.let { windowManager?.addView(it, dismissParams) }
+            bubbleContainer?.let { windowManager?.addView(it, bubbleParams) }
             _isRunning.value = true
         }.onFailure {
             stopSelf()
         }
     }
 
-    override fun onDestroy() {
-        runCatching {
-            bubbleView?.let { windowManager?.removeView(it) }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val view = bubbleContainer ?: return
+        val lp = bubbleParams ?: return
+        val curW = resources.displayMetrics.widthPixels
+        val curH = resources.displayMetrics.heightPixels
+        lp.y = lp.y.coerceIn(0, (curH - bubbleSizePx).coerceAtLeast(0))
+        lp.x = if (lp.x + bubbleSizePx / 2 < curW / 2) {
+            edgeMarginPx
+        } else {
+            (curW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
         }
-        bubbleView = null
+        runCatching { windowManager?.updateViewLayout(view, lp) }
+    }
+
+    private fun showDismissTarget() {
+        val target = dismissContainer ?: return
+        target.visibility = View.VISIBLE
+        target.scaleX = 0.72f
+        target.scaleY = 0.72f
+        target.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(140).start()
+    }
+
+    private fun hideDismissTarget() {
+        val target = dismissContainer ?: return
+        target.animate()
+            .alpha(0f)
+            .scaleX(0.75f)
+            .scaleY(0.75f)
+            .setDuration(120)
+            .withEndAction { target.visibility = View.GONE }
+            .start()
+        isOverDismissTarget = false
+    }
+
+    private fun updateDismissHoverVisual(hovering: Boolean, density: Float) {
+        val circle = dismissCircle ?: return
+        val bg = dismissCircleBg ?: return
+        if (hovering) {
+            bg.setColor(Color.parseColor("#E5D32F2F"))
+            bg.setStroke((3f * density).toInt(), Color.WHITE)
+            circle.animate().scaleX(1.24f).scaleY(1.24f).setDuration(110).start()
+        } else {
+            bg.setColor(Color.parseColor("#CC1F2422"))
+            bg.setStroke((2f * density).toInt(), Color.parseColor("#B3FFFFFF"))
+            circle.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+        }
+    }
+
+    private fun isInsideDismissZone(
+        bubbleX: Int,
+        bubbleY: Int,
+        screenW: Int,
+        screenH: Int,
+        density: Float
+    ): Boolean {
+        val bubbleCenterX = bubbleX + bubbleSizePx / 2f
+        val bubbleCenterY = bubbleY + bubbleSizePx / 2f
+        val dismissCenterX = screenW / 2f
+        val dismissCenterY = screenH - dismissBottomMarginPx - (48f * density)
+        val magnetRadius = 86f * density
+        return hypot(bubbleCenterX - dismissCenterX, bubbleCenterY - dismissCenterY) <= magnetRadius
+    }
+
+    private fun snapToNearestEdge(view: View, lp: WindowManager.LayoutParams) {
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        lp.x = if (lp.x + bubbleSizePx / 2 < screenW / 2) {
+            edgeMarginPx
+        } else {
+            (screenW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+        }
+        lp.y = lp.y.coerceIn(0, (screenH - bubbleSizePx).coerceAtLeast(0))
+        runCatching { windowManager?.updateViewLayout(view, lp) }
+    }
+
+    private fun applyBubbleVisualState(enabled: Boolean) {
+        if (enabled) {
+            bubbleIconBg?.setColor(Color.parseColor("#006B58"))
+            bubbleIconBg?.setStroke((2.5f * resources.displayMetrics.density).toInt(), Color.parseColor("#7BF8DA"))
+            statusDotBg?.setColor(Color.parseColor("#4DE0BD"))
+        } else {
+            bubbleIconBg?.setColor(Color.parseColor("#354741"))
+            bubbleIconBg?.setStroke((2.5f * resources.displayMetrics.density).toInt(), Color.parseColor("#9BAEA7"))
+            statusDotBg?.setColor(Color.parseColor("#FFB779"))
+        }
+    }
+
+    private fun openMainApp() {
+        runCatching {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            }
+            startActivity(intent)
+        }
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        runCatching { dismissContainer?.let { windowManager?.removeView(it) } }
+        runCatching { bubbleContainer?.let { windowManager?.removeView(it) } }
+        dismissContainer = null
+        bubbleContainer = null
         _isRunning.value = false
         super.onDestroy()
     }
