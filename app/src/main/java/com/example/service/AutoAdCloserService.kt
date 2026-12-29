@@ -95,6 +95,8 @@ class AutoAdCloserService : AccessibilityService() {
     @Volatile private var lastClaimTapAtMs: Long = 0L
     @Volatile private var lastWheelTapAtMs: Long = 0L
     @Volatile private var lastFreeTapAtMs: Long = 0L
+    @Volatile private var spinTapUntilMs: Long = 0L
+    @Volatile private var lastSpinTapAtMs: Long = 0L
     @Volatile private var spinCycleCount: Int = 0
     @Volatile private var adCycleCount: Int = 0
 
@@ -443,13 +445,13 @@ class AutoAdCloserService : AccessibilityService() {
                 if (!closeTapped) {
                     if (freeTemplatesExist) {
                         freeMatch = VisionCloseHelper.findTemplateMatch(
-                            bmp, TemplateKind.FREE, threshold = 0.64f,
+                            bmp, TemplateKind.FREE, threshold = 0.58f,
                             realScreenW = rw, realScreenH = rh
                         )
                     }
                     if (wheelTemplatesExist) {
                         wheelMatch = VisionCloseHelper.findTemplateMatch(
-                            bmp, TemplateKind.WHEEL, threshold = 0.64f,
+                            bmp, TemplateKind.WHEEL, threshold = 0.58f,
                             realScreenW = rw, realScreenH = rh
                         )
                     }
@@ -508,6 +510,18 @@ class AutoAdCloserService : AccessibilityService() {
             return
         }
 
+        // Çark tetiklendikten sonra kısa spin penceresinde ekran merkezine düzenli dokun.
+        // Ücretsiz ve reklam X kontrolleri yukarıda önceliklidir; spin dokunuşu onları engellemez.
+        if (spinTapUntilMs > now && now - lastSpinTapAtMs >= SPIN_TAP_INTERVAL_MS) {
+            val tx = screenW * 0.5f
+            val ty = screenH * 0.5f
+            if (dispatchHumanTap(tx, ty)) {
+                lastSpinTapAtMs = now
+                _currentStepLabel.value = "Çark dönüyor · ekrana dokunuluyor"
+            }
+            return
+        }
+
         // Çark görseli ekrandaysa, aynı buton hâlâ görünüyorsa tekrar dene.
         // Böylece dispatchGesture true dönse bile oyun tıklamayı almadıysa akış kilitlenmez.
         if (wheelMatch != null) {
@@ -521,6 +535,8 @@ class AutoAdCloserService : AccessibilityService() {
             val ok = dispatchHumanTap(wheelMatch!!.tapX, wheelMatch!!.tapY)
             if (ok) {
                 lastWheelTapAtMs = now
+                spinTapUntilMs = now + SPIN_TAP_WINDOW_MS
+                lastSpinTapAtMs = 0L
                 _wheelTapCount.value = _wheelTapCount.value + 1
                 _spinCycleCount.value = _spinCycleCount.value + 1
                 loopStep = AutoLoopStep.CLICK_FREE
@@ -564,6 +580,8 @@ class AutoAdCloserService : AccessibilityService() {
                 val ty = screenH * pts.wheelYRatio
                 if (dispatchHumanTap(tx, ty)) {
                     lastWheelTapAtMs = now
+                    spinTapUntilMs = now + SPIN_TAP_WINDOW_MS
+                    lastSpinTapAtMs = 0L
                     _wheelTapCount.value = _wheelTapCount.value + 1
                     _spinCycleCount.value = _spinCycleCount.value + 1
                     loopStep = AutoLoopStep.CLICK_FREE
@@ -1202,12 +1220,14 @@ class AutoAdCloserService : AccessibilityService() {
         private const val ACTION_COOLDOWN_MS = 650L
         private const val VISION_ACTION_COOLDOWN_MS = 1_150L
         private const val REDIRECT_COOLDOWN_MS = 600L
-        private const val WATCHER_INTERVAL_MS = 550L
+        private const val WATCHER_INTERVAL_MS = 350L
         private const val INITIAL_ENTER_DELAY_MS = 1_500L
         private const val AFTER_WHEEL_DELAY_MS = 1_800L
-        private const val WAIT_AD_START_MS = 5_000L
-        private const val LOOP_BUTTON_RETRY_MS = 2_400L
-        private const val LOOP_RETRY_DELAY_MS = 750L
+        private const val WAIT_AD_START_MS = 2_500L
+        private const val LOOP_BUTTON_RETRY_MS = 900L
+        private const val LOOP_RETRY_DELAY_MS = 350L
+        private const val SPIN_TAP_INTERVAL_MS = 350L
+        private const val SPIN_TAP_WINDOW_MS = 6_000L
         private const val POST_AD_COOLDOWN_MS = 3_500L
         private const val CLAIM_TAP_COOLDOWN_MS = 2_800L
         private const val MAX_TREE_DEPTH = 26
