@@ -150,9 +150,13 @@ object VisionCloseHelper {
             }
         }
         if (best != null) {
+            val center = ScreenCoordinateMapper.mapMatchCenter(
+                best.x, best.y, best.width, best.height,
+                buf.width, buf.height, realScreenW, realScreenH
+            )
             return ScreenShotMatch(
-                tapX = best.x * sx,
-                tapY = best.y * sy,
+                tapX = center.first,
+                tapY = center.second,
                 score = best.score,
                 label = best.label
             )
@@ -229,9 +233,13 @@ object VisionCloseHelper {
             }
         }
         return best?.let {
+            val center = ScreenCoordinateMapper.mapMatchCenter(
+                it.x, it.y, it.width, it.height,
+                buf.width, buf.height, realScreenW, realScreenH
+            )
             ScreenShotMatch(
-                tapX = it.x * sx,
-                tapY = it.y * sy,
+                tapX = center.first,
+                tapY = center.second,
                 score = it.score,
                 label = it.label
             )
