@@ -143,6 +143,19 @@ object AdTextPatterns {
         "Tamam"
     )
 
+    val CLAIM_TAP_PATTERNS: List<String> = listOf(
+        "dokun ve al",
+        "dokunarak al",
+        "almak icin dokun",
+        "ekrana dokun",
+        "devam etmek icin dokun",
+        "dokun ve devam",
+        "tap to claim",
+        "tap to continue",
+        "tap anywhere",
+        "odulu topla"
+    )
+
     val REWARD_GRANTED_PATTERNS: List<String> = listOf(
         "Ödül kazandın",
         "Reward granted",
@@ -153,6 +166,15 @@ object AdTextPatterns {
         "Ödül alındı",
         "You earned"
     )
+
+    fun isClaimTapPrompt(rawText: String?): Boolean {
+        if (rawText.isNullOrBlank()) return false
+        val norm = normalize(rawText)
+        if (norm.contains("satin al") || norm.contains("abone ol") || norm.contains("cikilsin mi")) {
+            return false
+        }
+        return CLAIM_TAP_PATTERNS.any { norm.contains(it) }
+    }
 
     val BANNER_FOOTER_PATTERNS: List<String> = listOf(
         "Google reklamları",

@@ -9,7 +9,8 @@ import kotlin.math.sqrt
 enum class TemplateKind(val key: String, val label: String, val allowMultiple: Boolean) {
     WHEEL("wheel", "1 Çark", false),
     FREE("free", "2 Ücretsiz", false),
-    CLOSE_X("close_x", "3 X / Kapat", true)
+    CLOSE_X("close_x", "3 X / Kapat", true),
+    CLAIM("claim", "4 Dokun ve Al", false)
 }
 
 data class MatchResult(

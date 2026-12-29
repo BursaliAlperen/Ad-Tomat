@@ -93,6 +93,36 @@ class RewardedAdNetworkDetector {
         return hasAdFooter || hasStoreCta || hasRewardCue
     }
 
+    /**
+     * Hedef oyun paketinin (ör: Blobs) kendi penceresinde çalışırken oyun içi "Ödül Kaydı",
+     * "Büyük Ödül" veya küçük lobi banner'ının tam ekran reklam sanılıp Geri/← tetiklemesini önler.
+     * Sadece açık bir "Google reklamları" alt barı VE "Yükleyin / Install / Reklamı kapat"
+     * sinyali birlikte varsa true döner.
+     */
+    fun isConfirmedInAppAdOverlay(root: UiNode, screenWidth: Int, screenHeight: Int): Boolean {
+        val safeW = screenWidth.coerceAtLeast(1).toLong()
+        val safeH = screenHeight.coerceAtLeast(1).toLong()
+        val screenArea = safeW * safeH
+        val rootArea = root.bounds.width.coerceAtLeast(0).toLong() * root.bounds.height.coerceAtLeast(0).toLong()
+        if (rootArea < (screenArea * 70L) / 100L) return false
+
+        val texts = collectAllText(root).map(AdTextPatterns::normalize)
+        val hasAdFooter = texts.any { t ->
+            AdTextPatterns.BANNER_FOOTER_PATTERNS.any { t.contains(AdTextPatterns.normalize(it)) }
+        }
+        if (!hasAdFooter) return false
+
+        val hasStoreCtaOrExplicitClose = texts.any { t ->
+            t.contains("yukleyin") ||
+                t.contains("install") ||
+                t.contains("reklami kapat") ||
+                t.contains("reklami atla") ||
+                t.contains("skip ad") ||
+                t.contains("close ad")
+        }
+        return hasStoreCtaOrExplicitClose
+    }
+
     fun assessWindow(
         packageName: String,
         activityName: String,

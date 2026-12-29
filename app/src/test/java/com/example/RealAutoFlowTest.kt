@@ -1,10 +1,15 @@
 package com.example
 
+import com.example.detector.NodeRect
+import com.example.detector.UiNode
+import com.example.rewarded.AdTextPatterns
+import com.example.rewarded.RewardedAdNetworkDetector
 import com.example.service.AutoAdCloserService
 import com.example.service.AutomationTapPoints
 import com.example.service.InstalledAppItem
 import com.example.service.TargetAppStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -119,5 +124,44 @@ class RealAutoFlowTest {
         TargetAppStore.markUserModifiedSelection(ctx, true)
         assertNull(TargetAppStore.autoSelectBlobsIfInstalled(ctx, apps))
         assertTrue(TargetAppStore.loadSelectedPackages(ctx).isEmpty())
+    }
+
+    @Test
+    fun `confirmed in-app ad overlay rejects Blobs lucky wheel screen and accepts real Google end-card`() {
+        val detector = RewardedAdNetworkDetector()
+        val wheelScreen = UiNode(
+            id = "root",
+            className = "FrameLayout",
+            bounds = NodeRect(0, 0, 1340, 800),
+            children = listOf(
+                UiNode("t1", "TextView", text = "ŞANSLI ÇARK", bounds = NodeRect(80, 20, 320, 70)),
+                UiNode("t2", "TextView", text = "Büyük Ödül: 57,501", bounds = NodeRect(100, 120, 360, 170)),
+                UiNode("t3", "TextView", text = "Ödül Kaydı", bounds = NodeRect(420, 120, 560, 170)),
+                UiNode("t4", "TextView", text = "ÜCRETSİZ", bounds = NodeRect(940, 710, 1140, 760))
+            )
+        )
+        assertFalse(detector.isConfirmedInAppAdOverlay(wheelScreen, 1340, 800))
+
+        val googleEndCard = UiNode(
+            id = "root",
+            className = "FrameLayout",
+            bounds = NodeRect(0, 0, 1340, 800),
+            children = listOf(
+                UiNode("f1", "TextView", text = "Google reklamları", bounds = NodeRect(500, 700, 800, 760)),
+                UiNode("c1", "Button", text = "Yükleyin", bounds = NodeRect(850, 320, 1150, 410))
+            )
+        )
+        assertTrue(detector.isConfirmedInAppAdOverlay(googleEndCard, 1340, 800))
+    }
+
+    @Test
+    fun `claim tap prompt matches Dokun ve Al and excludes purchase or exit dialogs`() {
+        assertTrue(AdTextPatterns.isClaimTapPrompt("Dokun ve Al"))
+        assertTrue(AdTextPatterns.isClaimTapPrompt("DOKUN VE AL!"))
+        assertTrue(AdTextPatterns.isClaimTapPrompt("Tap to Claim"))
+        assertTrue(AdTextPatterns.isClaimTapPrompt("Ekrana dokun"))
+        assertFalse(AdTextPatterns.isClaimTapPrompt("Blobs'tan çıkılsın mı?"))
+        assertFalse(AdTextPatterns.isClaimTapPrompt("Satın Al"))
+        assertFalse(AdTextPatterns.isClaimTapPrompt("ÜCRETSİZ"))
     }
 }

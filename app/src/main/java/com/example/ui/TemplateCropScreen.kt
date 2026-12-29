@@ -7,6 +7,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -86,6 +88,7 @@ fun TemplateCropScreen(
                 TemplateKind.WHEEL -> 0.88f
                 TemplateKind.FREE -> 0.68f
                 TemplateKind.CLOSE_X -> 0.82f
+                TemplateKind.CLAIM -> 0.30f
             }
         )
     }
@@ -95,6 +98,7 @@ fun TemplateCropScreen(
                 TemplateKind.WHEEL -> 0.12f
                 TemplateKind.FREE -> 0.85f
                 TemplateKind.CLOSE_X -> 0.04f
+                TemplateKind.CLAIM -> 0.65f
             }
         )
     }
@@ -104,6 +108,7 @@ fun TemplateCropScreen(
                 TemplateKind.WHEEL -> 0.99f
                 TemplateKind.FREE -> 0.88f
                 TemplateKind.CLOSE_X -> 0.96f
+                TemplateKind.CLAIM -> 0.70f
             }
         )
     }
@@ -113,6 +118,7 @@ fun TemplateCropScreen(
                 TemplateKind.WHEEL -> 0.28f
                 TemplateKind.FREE -> 0.97f
                 TemplateKind.CLOSE_X -> 0.20f
+                TemplateKind.CLAIM -> 0.85f
             }
         )
     }
@@ -172,6 +178,7 @@ fun TemplateCropScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -190,6 +197,9 @@ fun TemplateCropScreen(
                                 }
                                 TemplateKind.CLOSE_X -> {
                                     leftF = 0.82f; topF = 0.04f; rightF = 0.96f; bottomF = 0.20f
+                                }
+                                TemplateKind.CLAIM -> {
+                                    leftF = 0.30f; topF = 0.65f; rightF = 0.70f; bottomF = 0.85f
                                 }
                             }
                         },

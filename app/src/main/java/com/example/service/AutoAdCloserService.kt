@@ -88,6 +88,7 @@ class AutoAdCloserService : AccessibilityService() {
     @Volatile private var loopStep: AutoLoopStep = AutoLoopStep.CLICK_WHEEL
     @Volatile private var nextLoopActionAtMs: Long = 0L
     @Volatile private var freeRetriesWithoutAd: Int = 0
+    @Volatile private var lastClaimTapAtMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -303,9 +304,15 @@ class AutoAdCloserService : AccessibilityService() {
             return
         }
 
-        // 2) Bilinen reklam penceresi veya tam ekran Google reklam overlay'i
+        // 2) Bilinen reklam penceresi veya DOĞRULANMIŞ tam ekran Google reklam overlay'i
+        // (Hedef oyun penceresindeki "Ödül Kaydı" / "Büyük Ödül" / küçük banner ASLA reklam sayılmaz!)
         val adWindow = roots.firstOrNull { (pkg, cls, node) ->
-            isAdActivityOrClass(pkg, cls) || rewardNetworkDetector.isFullscreenAdOverlay(node, screenW, screenH)
+            isAdActivityOrClass(pkg, cls) ||
+                if (pkg in selected) {
+                    rewardNetworkDetector.isConfirmedInAppAdOverlay(node, screenW, screenH)
+                } else {
+                    rewardNetworkDetector.isFullscreenAdOverlay(node, screenW, screenH)
+                }
         }
         if (adWindow != null) {
             loopStep = AutoLoopStep.WATCHING_AD
@@ -316,6 +323,21 @@ class AutoAdCloserService : AccessibilityService() {
 
         // 3) Oyun penceresi (ama oyun içi WebView reklam açık olabilir!)
         val gameWindow = roots.firstOrNull { it.first in selected } ?: return
+
+        // Yanlışlıkla "Blobs'tan çıkılsın mı?" penceresi açıldıysa "Kal"a bas
+        if (tryDismissExitDialog(gameWindow.first, gameWindow.second, gameWindow.third)) {
+            return
+        }
+
+        // Reklam/çark sonrası "Dokun ve Al" çıktıysa ekrana 1 kez tıkla
+        if (tryTapClaimOnce(gameWindow.first, gameWindow.second, gameWindow.third, screenW, screenH, now)) {
+            if (adSessionStartedAtMs > 0L) {
+                clearAdSession()
+                loopStep = AutoLoopStep.COOLDOWN_AFTER_AD
+                nextLoopActionAtMs = now + POST_AD_COOLDOWN_MS
+            }
+            return
+        }
 
         // Reklam yeni başladıysa önce reklam X'i var mı bak (asla sol-üst ← okuna basma)
         if (adSessionStartedAtMs > 0L) {
@@ -392,23 +414,49 @@ class AutoAdCloserService : AccessibilityService() {
         when (loopStep) {
             AutoLoopStep.CLICK_WHEEL -> {
                 val wheelTemplates = TemplateStorage.templatesOf(TemplateKind.WHEEL)
+                val freeTemplates = TemplateStorage.templatesOf(TemplateKind.FREE)
+                var alreadyOnWheelScreen = false
                 val tapped = if (wheelTemplates.isNotEmpty()) {
                     val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
-                    val match = frame?.let { (bmp, rw, rh) ->
-                        VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.70f, realScreenW = rw, realScreenH = rh).also {
-                            bmp.recycle()
+                    if (frame != null) {
+                        val (bmp, rw, rh) = frame
+                        val freeMatch = if (freeTemplates.isNotEmpty()) {
+                            VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.72f, realScreenW = rw, realScreenH = rh)
+                        } else null
+                        val wheelMatch = if (freeMatch == null) {
+                            VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.70f, realScreenW = rw, realScreenH = rh)
+                        } else null
+                        bmp.recycle()
+
+                        when {
+                            freeMatch != null -> {
+                                // ŞANSLI ÇARK zaten açık! Doğrudan ÜCRETSİZ butonuna tıkla.
+                                alreadyOnWheelScreen = true
+                                val ok = dispatchHumanTap(freeMatch.tapX, freeMatch.tapY)
+                                if (ok) {
+                                    _freeTapCount.value = _freeTapCount.value + 1
+                                    pushLog("Ücretsiz zaten açık (%${(freeMatch.score * 100).roundToInt()}) → tıklandı")
+                                }
+                                ok
+                            }
+                            wheelMatch != null -> {
+                                val ok = dispatchHumanTap(wheelMatch.tapX, wheelMatch.tapY)
+                                if (ok) pushLog("Çark şablonu %${(wheelMatch.score * 100).roundToInt()} → (${wheelMatch.tapX.toInt()}, ${wheelMatch.tapY.toInt()})")
+                                ok
+                            }
+                            else -> {
+                                val tx = screenW * pts.wheelXRatio
+                                val ty = screenH * pts.wheelYRatio
+                                dispatchHumanTap(tx, ty).also { ok ->
+                                    if (ok) pushLog("Çark yedek konum → (${tx.toInt()}, ${ty.toInt()})")
+                                }
+                            }
                         }
-                    }
-                    if (match != null) {
-                        val ok = dispatchHumanTap(match.tapX, match.tapY)
-                        if (ok) pushLog("Çark şablonu %${(match.score * 100).roundToInt()} → (${match.tapX.toInt()}, ${match.tapY.toInt()})")
-                        ok
                     } else {
-                        // Şablon o anda ekranda değilse koordinata düş (ör: çark biraz dönüyorsa veya parlama varsa)
                         val tx = screenW * pts.wheelXRatio
                         val ty = screenH * pts.wheelYRatio
                         dispatchHumanTap(tx, ty).also { ok ->
-                            if (ok) pushLog("Çark yedek konum → (${tx.toInt()}, ${ty.toInt()})")
+                            if (ok) pushLog("Çark koordinat → (${tx.toInt()}, ${ty.toInt()})")
                         }
                     }
                 } else {
@@ -420,11 +468,17 @@ class AutoAdCloserService : AccessibilityService() {
                 }
 
                 if (tapped) {
-                    _wheelTapCount.value = _wheelTapCount.value + 1
-                    _currentStepLabel.value = "Çark tıklandı → Ücretsiz"
-                    _lastStatus.value = "1) Çark tıklandı"
-                    loopStep = AutoLoopStep.CLICK_FREE
-                    nextLoopActionAtMs = now + AFTER_WHEEL_DELAY_MS
+                    if (alreadyOnWheelScreen) {
+                        _currentStepLabel.value = AutoLoopStep.WAIT_AD_START.label
+                        loopStep = AutoLoopStep.WAIT_AD_START
+                        nextLoopActionAtMs = now + WAIT_AD_START_MS
+                    } else {
+                        _wheelTapCount.value = _wheelTapCount.value + 1
+                        _currentStepLabel.value = "Çark tıklandı → Ücretsiz"
+                        _lastStatus.value = "1) Çark tıklandı"
+                        loopStep = AutoLoopStep.CLICK_FREE
+                        nextLoopActionAtMs = now + AFTER_WHEEL_DELAY_MS
+                    }
                 }
             }
 
@@ -592,9 +646,11 @@ class AutoAdCloserService : AccessibilityService() {
             }
         }
 
+        val isTargetGameWindow = pkg in _selectedPackages.value && !isAdActivityOrClass(pkg, windowClass)
+
         // 2) Düğüm yoksa / çalışmadıysa: GERÇEK takeScreenshot() → Kırpılmış X → Oto-X (+ AdMob sol-alt ← ok)
         if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
-            val visionHit = tryVisionCloseAndTap("Reklam görsel", allowBottomLeftArrow = true)
+            val visionHit = tryVisionCloseAndTap("Reklam görsel", allowBottomLeftArrow = !isTargetGameWindow)
             if (visionHit) {
                 lastActionAtMs = now
                 return
@@ -602,7 +658,8 @@ class AutoAdCloserService : AccessibilityService() {
         }
 
         val elapsedAdMs = now - adSessionStartedAtMs
-        if (elapsedAdMs in 4_000L..120_000L && backFallbackCount < 2) {
+        // KRİTİK: Hedef oyun penceresindeyken ASLA GLOBAL_ACTION_BACK basma ("Blobs'tan çıkılsın mı?" açılıyor!)
+        if (!isTargetGameWindow && elapsedAdMs in 4_000L..120_000L && backFallbackCount < 2) {
             backFallbackCount++
             lastActionAtMs = now
             val backed = runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
@@ -646,6 +703,102 @@ class AutoAdCloserService : AccessibilityService() {
             }
         }
         return false
+    }
+
+    /**
+     * Yanlışlıkla "Blobs'tan çıkılsın mı?" / "Lobiden ayrılacaksınız" penceresi açılırsa
+     * "Kal" butonuna basarak oyundan çıkılmasını engeller.
+     */
+    private fun tryDismissExitDialog(pkg: String, windowClass: String, root: UiNode): Boolean {
+        val hasExitTitle = findFirstNode(root) { node ->
+            val norm = AdTextPatterns.normalize(listOfNotNull(node.text, node.contentDescription).joinToString(" "))
+            norm.contains("cikilsin mi") || norm.contains("lobiden ayrilacaksiniz") || norm.contains("uygulama kapanacak")
+        } != null
+        if (!hasExitTitle) return false
+
+        val stayBtn = findFirstNode(root) { node ->
+            val norm = AdTextPatterns.normalize(listOfNotNull(node.text, node.contentDescription).joinToString(" "))
+            norm == "kal" || norm == "stay" || norm == "hayir" || norm == "iptal" || norm == "cancel"
+        } ?: return false
+
+        val clicked = clickNodeReliably(stayBtn, pkg, "$pkg::$windowClass", forceGesture = true)
+        if (clicked) {
+            lastActionAtMs = System.currentTimeMillis()
+            pushLog("Çıkış uyarısı → 'Kal' tıklandı")
+            _lastStatus.value = "Oyundan çıkış engellendi (Kal)"
+        }
+        return clicked
+    }
+
+    /**
+     * "Dokun ve Al" / "Tap to claim" / kaydedilmiş CLAIM şablonu çıktığında ekrana 1 kez tıklar.
+     */
+    private suspend fun tryTapClaimOnce(
+        pkg: String,
+        windowClass: String,
+        root: UiNode,
+        screenW: Int,
+        screenH: Int,
+        now: Long
+    ): Boolean {
+        if (now - lastClaimTapAtMs < CLAIM_TAP_COOLDOWN_MS) return false
+
+        // 1) Erişilebilirlik metin düğümünden "Dokun ve Al" yakala
+        val claimNode = findFirstNode(root) { node ->
+            val combined = listOfNotNull(node.text, node.contentDescription).joinToString(" ")
+            AdTextPatterns.isClaimTapPrompt(combined)
+        }
+        if (claimNode != null) {
+            val tapX = screenW * 0.5f
+            val tapY = screenH * 0.5f
+            val tapped = dispatchHumanTap(tapX, tapY)
+            if (tapped) {
+                lastClaimTapAtMs = now
+                lastActionAtMs = now
+                nextLoopActionAtMs = now + 1_600L
+                pushLog("Dokun ve Al → ekrana 1 kez tıklandı")
+                _lastStatus.value = "Dokun ve Al → 1 kez tıklandı"
+                _currentStepLabel.value = "Ödül alındı (1× dokun)"
+                return true
+            }
+        }
+
+        // 2) Unity/canvas gizli metinler için kullanıcının kırptığı CLAIM şablonu
+        if (TemplateStorage.templatesOf(TemplateKind.CLAIM).isNotEmpty()) {
+            val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
+            if (frame != null) {
+                val (bmp, rw, rh) = frame
+                val match = VisionCloseHelper.findTemplateMatch(
+                    fullBitmap = bmp,
+                    kind = TemplateKind.CLAIM,
+                    threshold = 0.72f,
+                    realScreenW = rw,
+                    realScreenH = rh
+                )
+                bmp.recycle()
+                if (match != null) {
+                    val tapped = dispatchHumanTap(rw * 0.5f, rh * 0.5f)
+                    if (tapped) {
+                        lastClaimTapAtMs = now
+                        lastActionAtMs = now
+                        nextLoopActionAtMs = now + 1_600L
+                        pushLog("Dokun ve Al şablonu %${(match.score * 100).roundToInt()} → ekrana 1 kez tıklandı")
+                        _lastStatus.value = "Dokun ve Al → 1 kez tıklandı"
+                        _currentStepLabel.value = "Ödül alındı (1× dokun)"
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun findFirstNode(root: UiNode, predicate: (UiNode) -> Boolean): UiNode? {
+        if (predicate(root)) return root
+        for (child in root.children) {
+            findFirstNode(child, predicate)?.let { return it }
+        }
+        return null
     }
 
     private fun tryClickWatchAdNode(
@@ -947,6 +1100,7 @@ class AutoAdCloserService : AccessibilityService() {
         private const val AFTER_WHEEL_DELAY_MS = 1_800L
         private const val WAIT_AD_START_MS = 5_000L
         private const val POST_AD_COOLDOWN_MS = 3_500L
+        private const val CLAIM_TAP_COOLDOWN_MS = 2_800L
         private const val MAX_TREE_DEPTH = 26
         private const val SESSION_GRACE_WINDOW_MS = 5 * 60 * 1000L
 
