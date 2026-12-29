@@ -2,25 +2,40 @@ name: Android Release APK
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+    paths:
+      - 'app/src/**'
+      - 'app/build.gradle.kts'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/release-apk.yml'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release etiketi (ör: v1.0.0)'
+        description: 'İsteğe bağlı sürüm etiketi (ör: v1.2.0). Boş bırakılırsa otomatik artar.'
         required: false
-        default: 'v1.0.0'
+        default: ''
 
 permissions:
   contents: write
 
 jobs:
   build-release:
+    # Normal küçük commit'lerde APK derleme. Büyük sürüm için commit mesajına [release],
+    # [release:minor] veya [release:major] eklenir.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]')
     runs-on: ubuntu-latest
 
     steps:
       - name: Depoyu indir
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: JDK 17 kur
         uses: actions/setup-java@v4
@@ -36,6 +51,46 @@ jobs:
           if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           fi
+
+      - name: Sürüm etiketini ve Android sürüm numaralarını belirle
+        id: version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            git fetch --tags --force
+            LAST_TAG="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)"
+            if [ -z "$LAST_TAG" ]; then
+              MAJOR=1; MINOR=0; PATCH=0
+            else
+              VERSION="${LAST_TAG#v}"
+              IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+              MAJOR="${MAJOR:-1}"; MINOR="${MINOR:-0}"; PATCH="${PATCH:-0}"
+              if [[ "$COMMIT_MESSAGE" == *"[release:major]"* ]]; then
+                MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0
+              elif [[ "$COMMIT_MESSAGE" == *"[release:minor]"* ]]; then
+                MINOR=$((MINOR + 1)); PATCH=0
+              else
+                PATCH=$((PATCH + 1))
+              fi
+            fi
+            TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Geçersiz sürüm etiketi: $TAG (örnek: v1.2.3)"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          VERSION_CODE=$((200 + RUN_NUMBER))
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Uygulama sürümü: $VERSION ($TAG), versionCode=$VERSION_CODE"
 
       - name: Sabit imza anahtarını hazırla (üstüne güncelleme için aynı anahtar kullanılır)
         env:
@@ -71,43 +126,33 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew :app:testDebugUnitTest $CI_GRADLE_ARGS 2>&1 | tee test-build.log
-        continue-on-error: true
-        id: unit_tests
 
-      - name: Test hatası özeti (başarısız olursa)
-        if: steps.unit_tests.outcome == 'failure'
-        run: |
-          echo "::warning::Birim testleri veya Robolectric indirmesi başarısız oldu. Özet:"
-          grep -nE "FAILURE:|What went wrong:|Caused by:|FAILED|ERROR:" test-build.log | head -n 40 || tail -n 60 test-build.log
-
-      - name: Release APK derle (sabit imza + artan sürüm ile üstüne güncelleme destekli)
+      - name: Release APK derle (sabit imza + sürüm etiketi)
         id: build_apk
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           CI_GRADLE_ARGS: -Dorg.gradle.jvmargs=-Xmx2048m -Dorg.gradle.workers.max=2
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           set -o pipefail
-          export VERSION_CODE=$((200 + GITHUB_RUN_NUMBER))
-          export VERSION_NAME="2.${GITHUB_RUN_NUMBER}"
-          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "Derlenen sürüm: versionCode=$VERSION_CODE, versionName=$VERSION_NAME"
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
             export KEYSTORE_PATH="$PWD/my-upload-key.jks"
             ./gradlew :app:assembleRelease $CI_GRADLE_ARGS 2>&1 | tee apk-build.log
             APK_PATH="app/build/outputs/apk/release/app-release.apk"
-            echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
-            echo "apk_mode=release-signed" >> "$GITHUB_OUTPUT"
+            APK_MODE="release-signed"
           else
-            echo "KEYSTORE secrets tanımlı değil; kurulum için sabit debug-imzalı APK oluşturuluyor."
+            echo "KEYSTORE secrets tanımlı değil; sabit debug-imzalı APK oluşturuluyor."
             ./gradlew :app:assembleDebug $CI_GRADLE_ARGS 2>&1 | tee apk-build.log
             APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-            echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
-            echo "apk_mode=debug-signed" >> "$GITHUB_OUTPUT"
+            APK_MODE="debug-signed"
           fi
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "apk_mode=$APK_MODE" >> "$GITHUB_OUTPUT"
           APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "$APKSIGNER" ] && [ -f "$APK_PATH" ]; then
             SIGN_SHA256="$("$APKSIGNER" verify --print-certs "$APK_PATH" | grep -m1 'SHA-256 digest:' | awk -F': ' '{print $NF}' || echo 'bilinmiyor')"
@@ -120,20 +165,22 @@ jobs:
       - name: APK artifact yükle
         uses: actions/upload-artifact@v4
         with:
-          name: reklam-kapatici-apk
+          name: ad-tomat-${{ steps.version.outputs.tag_name }}
           path: ${{ steps.build_apk.outputs.apk_path }}
 
       - name: GitHub Release oluştur ve APK ekle
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.tag_name || github.ref_name || 'v1.0.0' }}
-          name: "Reklam Kapatıcı ${{ github.event.inputs.tag_name || github.ref_name || 'v1.0.0' }}"
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: "Ad-Tomat ${{ steps.version.outputs.tag_name }}"
+          target_commitish: ${{ github.sha }}
           body: |
-            Reklam Kapatıcı APK derlemesi (yüklü uygulamanın üstüne doğrudan güncellenebilir).
-            - Mod: `${{ steps.build_apk.outputs.apk_mode }}`
-            - Sürüm: `${{ steps.build_apk.outputs.version_name }}` (`versionCode=${{ steps.build_apk.outputs.version_code }}`)
-            - İmza SHA-256: `${{ steps.build_apk.outputs.sign_sha256 }}`
-            - Birim testi durumu: `${{ steps.unit_tests.outcome }}`
+            Ad-Tomat Android APK sürümü.
+            - Sürüm: ${{ steps.version.outputs.version_name }}
+            - Version code: ${{ steps.version.outputs.version_code }}
+            - İmza modu: ${{ steps.build_apk.outputs.apk_mode }}
+            - İmza SHA-256: ${{ steps.build_apk.outputs.sign_sha256 }}
+            - Commit: ${{ github.sha }}
           files: ${{ steps.build_apk.outputs.apk_path }}
           draft: false
           prerelease: false
