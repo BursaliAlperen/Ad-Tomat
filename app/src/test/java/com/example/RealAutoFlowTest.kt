@@ -2,8 +2,10 @@ package com.example
 
 import com.example.service.AutoAdCloserService
 import com.example.service.AutomationTapPoints
+import com.example.service.InstalledAppItem
 import com.example.service.TargetAppStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -75,5 +77,47 @@ class RealAutoFlowTest {
         AutoAdCloserService.setKeepScreenOn(true)
         AutoAdCloserService.setAutoWheelFreeLoop(true)
         AutoAdCloserService.setTapPoints(AutomationTapPoints())
+    }
+
+    @Test
+    fun `findBlobsPackage matches exact com_hi_hi1android or Blobs label under com_hi`() {
+        val exactApps = listOf(
+            InstalledAppItem("com.hi.other", "Other Game", null),
+            InstalledAppItem("com.hi.hi1android", "Blobs", null)
+        )
+        assertEquals("com.hi.hi1android", TargetAppStore.findBlobsPackage(exactApps))
+
+        val variantApps = listOf(
+            InstalledAppItem("com.hi.other", "Other Game", null),
+            InstalledAppItem("com.hi.blobs2", "Blobs World", null)
+        )
+        assertEquals("com.hi.blobs2", TargetAppStore.findBlobsPackage(variantApps))
+
+        val unrelatedApps = listOf(
+            InstalledAppItem("com.hi.other", "Other Game", null),
+            InstalledAppItem("com.example.chess", "Chess", null)
+        )
+        assertNull(TargetAppStore.findBlobsPackage(unrelatedApps))
+    }
+
+    @Test
+    fun `autoSelectBlobsIfInstalled selects Blobs once and respects manual clear`() {
+        val ctx = RuntimeEnvironment.getApplication()
+        TargetAppStore.saveSelectedPackages(ctx, emptySet())
+        TargetAppStore.markUserModifiedSelection(ctx, false)
+
+        val apps = listOf(
+            InstalledAppItem("com.android.chrome", "Chrome", null),
+            InstalledAppItem("com.hi.hi1android", "Blobs", null)
+        )
+        val selected = TargetAppStore.autoSelectBlobsIfInstalled(ctx, apps)
+        assertEquals("com.hi.hi1android", selected)
+        assertEquals(setOf("com.hi.hi1android"), TargetAppStore.loadSelectedPackages(ctx))
+
+        // After user explicitly clears selection, it must NOT re-select Blobs
+        TargetAppStore.saveSelectedPackages(ctx, emptySet())
+        TargetAppStore.markUserModifiedSelection(ctx, true)
+        assertNull(TargetAppStore.autoSelectBlobsIfInstalled(ctx, apps))
+        assertTrue(TargetAppStore.loadSelectedPackages(ctx).isEmpty())
     }
 }

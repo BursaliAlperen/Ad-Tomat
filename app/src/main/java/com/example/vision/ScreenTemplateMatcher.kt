@@ -325,7 +325,10 @@ object ScreenTemplateMatcher {
      * veya açık üstünde koyu/gri) iki çapraz çizgi ve 4 boş ara bölge karşıtlığıyla otomatik bulur.
      * Öncelik: Sağ üst → Sol üst → Sol alt → Sağ alt.
      */
-    fun findAutoCloseXInCorners(screen: PixelBuffer): MatchResult? {
+    fun findAutoCloseXInCorners(
+        screen: PixelBuffer,
+        allowBottomLeftArrow: Boolean = false
+    ): MatchResult? {
         val w = screen.width
         val h = screen.height
         if (w < 80 || h < 80) return null
@@ -379,14 +382,15 @@ object ScreenTemplateMatcher {
             }
         }
 
-        // İkinci yedek: Google reklamları alt bar sol/sağ köşedeki küçük "←" / "→" kapatma oku
-        val arrowRegions = listOf(regions[2] to "Sol Alt", regions[0] to "Sağ Üst", regions[1] to "Sol Üst")
-        val arrowR = (minDim * 0.018f).toInt().coerceAtLeast(5)
-        for ((reg, cornerName) in arrowRegions) {
-            var cy = reg[1] + arrowR + 2
-            while (cy < reg[3] - arrowR - 2) {
-                var cx = reg[0] + arrowR + 2
-                while (cx < reg[2] - arrowR - 2) {
+        // Sadece doğrulanmış reklam penceresindeyken Google reklamları alt-bar SOL ALT "←" okunu ara!
+        // Sol üst oyun geri butonu (ör: ŞANSLI ÇARK "←") ASLA tıklanmaz.
+        if (allowBottomLeftArrow) {
+            val bottomLeft = regions[2]
+            val arrowR = (minDim * 0.018f).toInt().coerceAtLeast(5)
+            var cy = bottomLeft[1] + arrowR + 2
+            while (cy < bottomLeft[3] - arrowR - 2) {
+                var cx = bottomLeft[0] + arrowR + 2
+                while (cx < bottomLeft[2] - arrowR - 2) {
                     val arrowScore = scoreLeftArrowGlyph(screen, cx, cy, arrowR)
                     if (arrowScore >= 0.80f) {
                         return MatchResult(
@@ -395,7 +399,7 @@ object ScreenTemplateMatcher {
                             width = arrowR * 2,
                             height = arrowR * 2,
                             score = arrowScore,
-                            label = "Oto-Ok ← ($cornerName)"
+                            label = "Oto-Ok ← (Sol Alt)"
                         )
                     }
                     cx += 3

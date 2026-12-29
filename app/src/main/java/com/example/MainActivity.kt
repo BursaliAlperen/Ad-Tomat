@@ -196,6 +196,17 @@ private fun RewardedHomeApp() {
             val apps = withContext(Dispatchers.IO) { TargetAppStore.queryLaunchableApps(context) }
             installedApps = apps
             isLoadingApps = false
+            if (selectedPackages.isEmpty()) {
+                val autoBlobs = withContext(Dispatchers.IO) {
+                    TargetAppStore.autoSelectBlobsIfInstalled(context, apps)
+                }
+                if (autoBlobs != null) {
+                    val autoSet = setOf(autoBlobs)
+                    selectedPackages = autoSet
+                    AutoAdCloserService.setSelectedPackages(autoSet)
+                    snackbarHostState.showSnackbar("Blobs otomatik seçildi ($autoBlobs)")
+                }
+            }
         }
     }
 
@@ -469,11 +480,13 @@ private fun RewardedHomeApp() {
                     onToggleAppSelection = { pkg ->
                         val next = if (pkg in selectedPackages) selectedPackages - pkg else selectedPackages + pkg
                         selectedPackages = next
+                        TargetAppStore.markUserModifiedSelection(context, true)
                         TargetAppStore.saveSelectedPackages(context, next)
                         AutoAdCloserService.setSelectedPackages(next)
                     },
                     onClearSelectedApps = {
                         selectedPackages = emptySet()
+                        TargetAppStore.markUserModifiedSelection(context, true)
                         TargetAppStore.saveSelectedPackages(context, emptySet())
                         AutoAdCloserService.setSelectedPackages(emptySet())
                     },

@@ -107,7 +107,8 @@ object VisionCloseHelper {
         fullBitmap: Bitmap,
         allowAutoX: Boolean,
         realScreenW: Int = fullBitmap.width,
-        realScreenH: Int = fullBitmap.height
+        realScreenH: Int = fullBitmap.height,
+        allowBottomLeftArrow: Boolean = false
     ): ScreenShotMatch? {
         val (buf, scales) = downscaleForScan(fullBitmap, realScreenW, realScreenH)
         val (sx, sy) = scales
@@ -146,9 +147,12 @@ object VisionCloseHelper {
             )
         }
 
-        // 2) Şablon eşleşmediyse otomatik 4-köşe X ve ← ok algılayıcısını çalıştır
+        // 2) Şablon eşleşmediyse otomatik 4-köşe X (ve sadece reklamdaysa sol-alt ← oku) algılayıcısını çalıştır
         if (allowAutoX) {
-            val autoHit = ScreenTemplateMatcher.findAutoCloseXInCorners(buf)
+            val autoHit = ScreenTemplateMatcher.findAutoCloseXInCorners(
+                screen = buf,
+                allowBottomLeftArrow = allowBottomLeftArrow
+            )
             if (autoHit != null) {
                 return ScreenShotMatch(
                     tapX = autoHit.x * sx,

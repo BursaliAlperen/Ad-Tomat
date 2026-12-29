@@ -51,8 +51,12 @@ data class AutomationTapPoints(
  * SharedPreferences'ta kalıcı olarak saklar.
  */
 object TargetAppStore {
+    const val DEFAULT_BLOBS_PACKAGE = "com.hi.hi1android"
+    private const val DEFAULT_BLOBS_PREFIX = "com.hi."
+
     private const val PREFS_NAME = "rewarded_target_prefs"
     private const val KEY_SELECTED_PACKAGES = "selected_target_packages"
+    private const val KEY_USER_MODIFIED_SELECTION = "user_modified_selection"
     private const val KEY_AUTO_CLICK_WATCH_AD = "auto_click_watch_ad"
     private const val KEY_AUTO_WHEEL_FREE_LOOP = "auto_wheel_free_loop"
     private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
@@ -71,6 +75,46 @@ object TargetAppStore {
     fun saveSelectedPackages(context: Context, packages: Set<String>) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putStringSet(KEY_SELECTED_PACKAGES, packages.toSet()).apply()
+    }
+
+    fun hasUserModifiedSelection(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_USER_MODIFIED_SELECTION, false)
+    }
+
+    fun markUserModifiedSelection(context: Context, modified: Boolean = true) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_USER_MODIFIED_SELECTION, modified).apply()
+    }
+
+    /**
+     * Yüklü uygulamalar arasında Blobs oyununu (com.hi.hi1android / com.hi.* + Blobs / ad "Blobs") bulur.
+     */
+    fun findBlobsPackage(apps: List<InstalledAppItem>): String? {
+        apps.firstOrNull { it.packageName.equals(DEFAULT_BLOBS_PACKAGE, ignoreCase = true) }
+            ?.let { return it.packageName }
+        apps.firstOrNull {
+            it.packageName.startsWith(DEFAULT_BLOBS_PREFIX, ignoreCase = true) &&
+                it.label.contains("blobs", ignoreCase = true)
+        }?.let { return it.packageName }
+        apps.firstOrNull { it.label.equals("blobs", ignoreCase = true) }
+            ?.let { return it.packageName }
+        return null
+    }
+
+    /**
+     * Kullanıcı henüz manuel seçim/temizleme yapmadıysa ve seçim boşsa Blobs yüklüyse otomatik seçer.
+     */
+    fun autoSelectBlobsIfInstalled(
+        context: Context,
+        apps: List<InstalledAppItem> = queryLaunchableApps(context)
+    ): String? {
+        if (hasUserModifiedSelection(context) || loadSelectedPackages(context).isNotEmpty()) {
+            return null
+        }
+        val blobsPkg = findBlobsPackage(apps) ?: return null
+        saveSelectedPackages(context, setOf(blobsPkg))
+        return blobsPkg
     }
 
     fun loadAutoClickWatchAd(context: Context): Boolean {

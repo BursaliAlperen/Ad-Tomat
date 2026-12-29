@@ -102,7 +102,15 @@ class AutoAdCloserService : AccessibilityService() {
 
         launcherPackages = resolveHomeLauncherPackages()
         TemplateStorage.ensureLoaded(applicationContext)
-        _selectedPackages.value = TargetAppStore.loadSelectedPackages(applicationContext)
+        val initialSelected = TargetAppStore.loadSelectedPackages(applicationContext)
+        _selectedPackages.value = if (initialSelected.isEmpty()) {
+            TargetAppStore.autoSelectBlobsIfInstalled(applicationContext)?.let { autoPkg ->
+                pushLog("Blobs otomatik seçildi: $autoPkg")
+                setOf(autoPkg)
+            } ?: emptySet()
+        } else {
+            initialSelected
+        }
         _autoClickWatchAd.value = TargetAppStore.loadAutoClickWatchAd(applicationContext)
         _autoWheelFreeLoop.value = TargetAppStore.loadAutoWheelFreeLoop(applicationContext)
         _keepScreenOn.value = TargetAppStore.loadKeepScreenOn(applicationContext)
@@ -258,9 +266,12 @@ class AutoAdCloserService : AccessibilityService() {
         }
 
         if (roots.isEmpty()) {
-            // Erişilebilirlik ağacı tamamen boşsa (ör: oyun içi Unity/WebView reklam!) görsel taramayla X ara
-            if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
-                tryVisionCloseAndTap("Boş ağaç")
+            // Erişilebilirlik ağacı boşken oyun içindeysek (Çark → Ücretsiz) X/geri BASMA!
+            // Sadece aktif bir reklam oturumu başladıysa görsel X tara.
+            if (adSessionStartedAtMs > 0L &&
+                (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())
+            ) {
+                tryVisionCloseAndTap("Boş ağaç", allowBottomLeftArrow = false)
             }
             return
         }
@@ -306,11 +317,11 @@ class AutoAdCloserService : AccessibilityService() {
         // 3) Oyun penceresi (ama oyun içi WebView reklam açık olabilir!)
         val gameWindow = roots.firstOrNull { it.first in selected } ?: return
 
-        // Reklam yeni başladıysa veya kapatma şablonu / Oto-X açıksa önce reklam X'i var mı bak
+        // Reklam yeni başladıysa önce reklam X'i var mı bak (asla sol-üst ← okuna basma)
         if (adSessionStartedAtMs > 0L) {
-            val closedInGameAd = tryVisionCloseAndTap("Oyun içi X")
+            val closedInGameAd = tryVisionCloseAndTap("Oyun içi X", allowBottomLeftArrow = false)
             if (closedInGameAd) return
-            // 1.5 sn geçtiyse ve artık reklam penceresi yoksa oyuna döndük demektir
+            // 1.8 sn geçtiyse ve artık reklam penceresi yoksa oyuna döndük demektir
             if ((now - lastActionAtMs) > 1_800L && (now - adSessionStartedAtMs) > 2_500L) {
                 clearAdSession()
                 loopStep = AutoLoopStep.COOLDOWN_AFTER_AD
@@ -327,7 +338,7 @@ class AutoAdCloserService : AccessibilityService() {
         } else if (_autoClickWatchAd.value) {
             val clicked = tryClickWatchAdNode(gameWindow.first, gameWindow.second, gameWindow.third, selected)
             if (!clicked && (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())) {
-                tryVisionCloseAndTap("X tarama")
+                tryVisionCloseAndTap("X tarama", allowBottomLeftArrow = false)
             }
         }
     }
@@ -343,10 +354,23 @@ class AutoAdCloserService : AccessibilityService() {
         if (now < nextLoopActionAtMs) return
         val pts = _tapPoints.value.clamped()
 
-        // WAIT_AD_START aşamasında körlemesine Çark/Ücretsiz'e tekrar basmadan önce ekranda reklam X'i var mı kontrol et!
+        // WAIT_AD_START: önce ekranda hala yeşil ÜCRETSİZ butonu var mı bak;
+        // hala oyun içindeysek X/geri arama (yanlışlıkla ŞANSLI ÇARK'tan çıkma!).
         if (loopStep == AutoLoopStep.WAIT_AD_START) {
-            if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
-                val hitX = tryVisionCloseAndTap("Reklam başlangıç X")
+            val freeStillVisible = if (TemplateStorage.templatesOf(TemplateKind.FREE).isNotEmpty()) {
+                val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
+                val match = frame?.let { (bmp, rw, rh) ->
+                    VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.70f, realScreenW = rw, realScreenH = rh).also {
+                        bmp.recycle()
+                    }
+                }
+                match != null
+            } else {
+                false
+            }
+
+            if (!freeStillVisible && (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())) {
+                val hitX = tryVisionCloseAndTap("Reklam başlangıç X", allowBottomLeftArrow = false)
                 if (hitX) {
                     adSessionStartedAtMs = now
                     return
@@ -361,7 +385,7 @@ class AutoAdCloserService : AccessibilityService() {
                 loopStep = AutoLoopStep.CLICK_FREE
                 _currentStepLabel.value = AutoLoopStep.CLICK_FREE.label
             }
-            nextLoopActionAtMs = now + 600L
+            nextLoopActionAtMs = now + 700L
             return
         }
 
@@ -422,10 +446,12 @@ class AutoAdCloserService : AccessibilityService() {
                             if (ok) pushLog("Ücretsiz şablonu %${(match.score * 100).roundToInt()} → (${match.tapX.toInt()}, ${match.tapY.toInt()})")
                             ok
                         } else {
-                            // Şablon bulunamadıysa önce Çark'a dön
-                            loopStep = AutoLoopStep.CLICK_WHEEL
-                            nextLoopActionAtMs = now + 900L
-                            false
+                            // Şablon eşleşmediyse (ör: yükleme/parlama) hemen geri çıkma; doğrudan ÜCRETSİZ koordinatına tıkla
+                            val tx = screenW * pts.freeXRatio
+                            val ty = screenH * pts.freeYRatio
+                            dispatchHumanTap(tx, ty).also { ok ->
+                                if (ok) pushLog("Ücretsiz yedek konum → (${tx.toInt()}, ${ty.toInt()})")
+                            }
                         }
                     }
                     else -> {
@@ -481,9 +507,9 @@ class AutoAdCloserService : AccessibilityService() {
             }
         }
 
-        // 2) Gerçek ekran görüntüsü → Kırpılmış X veya Oto-X
+        // 2) Gerçek ekran görüntüsü → Kırpılmış X veya Oto-X (Play Store sol-üst ok yok!)
         if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
-            val visionHit = tryVisionCloseAndTap("Play Store görsel")
+            val visionHit = tryVisionCloseAndTap("Play Store görsel", allowBottomLeftArrow = false)
             if (visionHit) {
                 popupDismissAttempts++
                 lastActionAtMs = now
@@ -566,9 +592,9 @@ class AutoAdCloserService : AccessibilityService() {
             }
         }
 
-        // 2) Düğüm yoksa / çalışmadıysa: GERÇEK takeScreenshot() → Kırpılmış X → Oto-X Köşe Dedektörü!
+        // 2) Düğüm yoksa / çalışmadıysa: GERÇEK takeScreenshot() → Kırpılmış X → Oto-X (+ AdMob sol-alt ← ok)
         if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
-            val visionHit = tryVisionCloseAndTap("Reklam görsel")
+            val visionHit = tryVisionCloseAndTap("Reklam görsel", allowBottomLeftArrow = true)
             if (visionHit) {
                 lastActionAtMs = now
                 return
@@ -593,13 +619,22 @@ class AutoAdCloserService : AccessibilityService() {
         }
     }
 
-    private suspend fun tryVisionCloseAndTap(contextLabel: String): Boolean {
+    private suspend fun tryVisionCloseAndTap(
+        contextLabel: String,
+        allowBottomLeftArrow: Boolean
+    ): Boolean {
         val now = System.currentTimeMillis()
         val minCooldown = if (ScreenCaptureService.isCapturing.value) 550L else VISION_ACTION_COOLDOWN_MS
         if (now - lastActionAtMs < minCooldown) return false
         val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor) ?: return false
         val (bmp, rw, rh) = frame
-        val match = VisionCloseHelper.findCloseMatch(bmp, allowAutoX = _autoVisionX.value, realScreenW = rw, realScreenH = rh)
+        val match = VisionCloseHelper.findCloseMatch(
+            fullBitmap = bmp,
+            allowAutoX = _autoVisionX.value,
+            realScreenW = rw,
+            realScreenH = rh,
+            allowBottomLeftArrow = allowBottomLeftArrow
+        )
         bmp.recycle()
         if (match != null) {
             val tapped = dispatchHumanTap(match.tapX, match.tapY)

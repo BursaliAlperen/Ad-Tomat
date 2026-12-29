@@ -198,8 +198,34 @@ class VisionMatcherTest {
             arr[(cy - d) * w + (cx - 6 + d)] = 0xFF424242.toInt()
             arr[(cy + d) * w + (cx - 6 + d)] = 0xFF424242.toInt()
         }
-        val hit = ScreenTemplateMatcher.findAutoCloseXInCorners(PixelBuffer(w, h, arr))
-        assertNotNull("Expected bottom-left ← arrow to be detected", hit)
-        assertTrue(hit!!.label.contains("Ok"))
+        val hit = ScreenTemplateMatcher.findAutoCloseXInCorners(
+            screen = PixelBuffer(w, h, arr),
+            allowBottomLeftArrow = true
+        )
+        assertNotNull("Expected bottom-left ← arrow to be detected inside verified ad", hit)
+        assertTrue(hit!!.label.contains("Sol Alt"))
+    }
+
+    @Test
+    fun `auto close detector NEVER clicks top-left game back arrow like ŞANSLI ÇARK`() {
+        val w = 640
+        val h = 400
+        val arr = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        // Draw dark grey left arrow "←" in TOP-LEFT corner (game back button!)
+        val cx = 28
+        val cy = 28
+        for (d in -6..6) arr[cy * w + (cx + d)] = 0xFF202020.toInt()
+        for (d in 1..5) {
+            arr[(cy - d) * w + (cx - 6 + d)] = 0xFF202020.toInt()
+            arr[(cy + d) * w + (cx - 6 + d)] = 0xFF202020.toInt()
+        }
+        assertNull(
+            "Top-left game back arrow must NOT be clicked with allowBottomLeftArrow=false",
+            ScreenTemplateMatcher.findAutoCloseXInCorners(PixelBuffer(w, h, arr), allowBottomLeftArrow = false)
+        )
+        assertNull(
+            "Top-left game back arrow must NOT be clicked even with allowBottomLeftArrow=true",
+            ScreenTemplateMatcher.findAutoCloseXInCorners(PixelBuffer(w, h, arr), allowBottomLeftArrow = true)
+        )
     }
 }
