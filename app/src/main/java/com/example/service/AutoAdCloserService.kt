@@ -451,7 +451,7 @@ class AutoAdCloserService : AccessibilityService() {
                     }
                     if (wheelTemplatesExist) {
                         wheelMatch = VisionCloseHelper.findTemplateMatch(
-                            bmp, TemplateKind.WHEEL, threshold = 0.64f,
+                            bmp, TemplateKind.WHEEL, threshold = 0.58f,
                             realScreenW = rw, realScreenH = rh
                         )
                     }
@@ -867,8 +867,13 @@ class AutoAdCloserService : AccessibilityService() {
             AdTextPatterns.isClaimTapPrompt(combined)
         }
         if (claimNode != null) {
-            val tapX = screenW * 0.5f
-            val tapY = screenH * 0.5f
+            // Metin düğümünün gerçek ekran sınırlarına dokun; ekran merkezine kör tıklama yapma.
+            val tapX = if (claimNode.bounds.width > 0) {
+                (claimNode.bounds.left + claimNode.bounds.right) / 2f
+            } else screenW * 0.5f
+            val tapY = if (claimNode.bounds.height > 0) {
+                (claimNode.bounds.top + claimNode.bounds.bottom) / 2f
+            } else screenH * 0.5f
             val tapped = dispatchHumanTap(tapX, tapY)
             if (tapped) {
                 lastClaimTapAtMs = now
@@ -886,16 +891,19 @@ class AutoAdCloserService : AccessibilityService() {
             val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
             if (frame != null) {
                 val (bmp, rw, rh) = frame
-                val match = VisionCloseHelper.findTemplateMatch(
-                    fullBitmap = bmp,
-                    kind = TemplateKind.CLAIM,
-                    threshold = 0.72f,
-                    realScreenW = rw,
-                    realScreenH = rh
-                )
-                bmp.recycle()
+                val match = try {
+                    VisionCloseHelper.findTemplateMatch(
+                        fullBitmap = bmp,
+                        kind = TemplateKind.CLAIM,
+                        threshold = 0.58f,
+                        realScreenW = rw,
+                        realScreenH = rh
+                    )
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
                 if (match != null) {
-                    val tapped = dispatchHumanTap(rw * 0.5f, rh * 0.5f)
+                    val tapped = dispatchHumanTap(match.tapX, match.tapY)
                     if (tapped) {
                         lastClaimTapAtMs = now
                         lastActionAtMs = now
@@ -1029,6 +1037,8 @@ class AutoAdCloserService : AccessibilityService() {
 
     private fun resetLoopToStart(delayMs: Long) {
         loopStep = AutoLoopStep.CLICK_WHEEL
+        spinTapUntilMs = 0L
+        lastSpinTapAtMs = 0L
         freeRetriesWithoutAd = 0
         nextLoopActionAtMs = System.currentTimeMillis() + delayMs
         _currentStepLabel.value = AutoLoopStep.CLICK_WHEEL.label
