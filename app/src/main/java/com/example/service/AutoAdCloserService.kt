@@ -822,6 +822,7 @@ class AutoAdCloserService : AccessibilityService() {
     /**
      * "Dokun ve Al" / "Tap to claim" / kaydedilmiş CLAIM şablonu çıktığında ekrana 1 kez tıklar.
      */
+    /** CLAIM is image-template only: no text-node or fixed-coordinate fallback. */
     private suspend fun tryTapClaimOnce(
         pkg: String,
         windowClass: String,
@@ -830,84 +831,42 @@ class AutoAdCloserService : AccessibilityService() {
         screenH: Int,
         now: Long
     ): Boolean {
-        // Önce kullanıcının kaydettiği CLAIM görselini ara. Eşleşme ekranda duruyorsa
-        // cooldown sırasında da alttaki Çark/Ücretsiz hedeflerine geçme.
-        val claimTemplates = TemplateStorage.templatesOf(TemplateKind.CLAIM)
-        if (claimTemplates.isNotEmpty()) {
-            val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
-            if (frame != null) {
-                val (bmp, rw, rh) = frame
-                val match = try {
-                    VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.CLAIM, 0.58f, rw, rh)
-                } finally {
-                    if (!bmp.isRecycled) bmp.recycle()
-                }
-                if (match != null) {
-                    if (now - lastClaimTapAtMs < CLAIM_TAP_COOLDOWN_MS) return true
-                    val tapped = dispatchGestureAndAwait(match.tapX, match.tapY)
-                    if (tapped) {
-                        lastClaimTapAtMs = now
-                        lastActionAtMs = now
-                        nextLoopActionAtMs = now + 900L
-                        pushLog("CLAIM görseli %${(match.score * 100).roundToInt()} → (${match.tapX.toInt()}, ${match.tapY.toInt()}) jest tamamlandı; tekrar görünürse yeniden denenecek")
-                        _lastStatus.value = "Dokun ve Al görseli tıklandı · tepki kontrol ediliyor"
-                        _currentStepLabel.value = "Dokun ve Al sonucu doğrulanıyor"
-                    }
-                    return true
-                }
-            }
-        }
+        val templates = TemplateStorage.templatesOf(TemplateKind.CLAIM)
+        if (templates.isEmpty()) return false
 
-        // 2) Görsel şablon yoksa erişilebilirlik metnini yedek olarak kullan.
-        if (now - lastClaimTapAtMs < CLAIM_TAP_COOLDOWN_MS) return false
-        val claimNode = findClaimTapTarget(root)
-        if (claimNode != null && claimNode.bounds.width > 0 && claimNode.bounds.height > 0) {
-            val tapX = (claimNode.bounds.left + claimNode.bounds.right) / 2f
-            val tapY = (claimNode.bounds.top + claimNode.bounds.bottom) / 2f
-            if (dispatchGestureAndAwait(tapX, tapY)) {
-                lastClaimTapAtMs = now
-                lastActionAtMs = now
-                nextLoopActionAtMs = now + 900L
-                pushLog("Dokun ve Al metin düğümü → (${tapX.toInt()}, ${tapY.toInt()}) jest tamamlandı")
-                _lastStatus.value = "Dokun ve Al tıklandı · tepki kontrol ediliyor"
-                _currentStepLabel.value = "Dokun ve Al sonucu doğrulanıyor"
-            }
+        val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor) ?: return false
+        val (bmp, rw, rh) = frame
+        val match = try {
+            VisionCloseHelper.findTemplateMatch(
+                fullBitmap = bmp,
+                kind = TemplateKind.CLAIM,
+                threshold = 0.58f,
+                realScreenW = rw,
+                realScreenH = rh
+            )
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        } ?: return false
+
+        // Keep the claim phase active while the same image is still on screen,
+        // so the wheel/free state machine cannot steal the tap during cooldown.
+        if (now - lastClaimTapAtMs < CLAIM_TAP_COOLDOWN_MS) return true
+
+        val tapped = dispatchGestureAndAwait(match.tapX, match.tapY)
+        if (!tapped) {
+            _currentStepLabel.value = "Dokun ve Al görseli bulundu · jest yeniden denenecek"
+            pushLog("CLAIM görseli %${(match.score * 100).roundToInt()} bulundu fakat Android jesti tamamlanmadı")
             return true
         }
 
-        // Şablon yoksa veya eşleşme yoksa diğer oyun hedefleri taranabilir.
-        if (TemplateStorage.templatesOf(TemplateKind.CLAIM).isNotEmpty()) {
-            val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
-            if (frame != null) {
-                val (bmp, rw, rh) = frame
-                val match = try {
-                    VisionCloseHelper.findTemplateMatch(
-                        fullBitmap = bmp,
-                        kind = TemplateKind.CLAIM,
-                        threshold = 0.58f,
-                        realScreenW = rw,
-                        realScreenH = rh
-                    )
-                } finally {
-                    if (!bmp.isRecycled) bmp.recycle()
-                }
-                if (match != null) {
-                    val tapped = dispatchGestureAndAwait(match.tapX, match.tapY)
-                    if (tapped) {
-                        lastClaimTapAtMs = now
-                        lastActionAtMs = now
-                        nextLoopActionAtMs = now + 1_600L
-                        pushLog("Dokun ve Al şablonu %${(match.score * 100).roundToInt()} → (${match.tapX.toInt()}, ${match.tapY.toInt()}) tıklandı")
-                        _lastStatus.value = "Dokun ve Al → 1 kez tıklandı"
-                        _currentStepLabel.value = "Ödül alındı (1× dokun)"
-                        return true
-                    }
-                }
-            }
-        }
-        return false
+        lastClaimTapAtMs = now
+        lastActionAtMs = now
+        nextLoopActionAtMs = now + 900L
+        pushLog("CLAIM görseli %${(match.score * 100).roundToInt()} → (${match.tapX.toInt()}, ${match.tapY.toInt()}) jest tamamlandı; görünür kalırsa tekrar denenecek")
+        _lastStatus.value = "Dokun ve Al görseli tıklandı · tepki kontrol ediliyor"
+        _currentStepLabel.value = "Dokun ve Al sonucu doğrulanıyor"
+        return true
     }
-
     private fun findFirstNode(root: UiNode, predicate: (UiNode) -> Boolean): UiNode? {
         if (predicate(root)) return root
         for (child in root.children) {
