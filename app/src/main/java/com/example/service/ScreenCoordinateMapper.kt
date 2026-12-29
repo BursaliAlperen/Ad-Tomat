@@ -13,4 +13,20 @@ object ScreenCoordinateMapper {
         val (scaleX, scaleY) = scaleFactors(sourceWidth, sourceHeight, displayWidth, displayHeight)
         return x * scaleX to y * scaleY
     }
+
+    /** Returns the center of a matched template in real display coordinates. */
+    fun mapMatchCenter(
+        matchX: Int,
+        matchY: Int,
+        matchWidth: Int,
+        matchHeight: Int,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int
+    ): Pair<Float, Float> {
+        val centerX = matchX + matchWidth / 2f
+        val centerY = matchY + matchHeight / 2f
+        return mapPoint(centerX, centerY, sourceWidth, sourceHeight, displayWidth, displayHeight)
+    }
 }
