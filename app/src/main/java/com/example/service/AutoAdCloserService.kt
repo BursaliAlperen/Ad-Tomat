@@ -534,25 +534,35 @@ class AutoAdCloserService : AccessibilityService() {
             return
         }
 
-        // Görsel eşleşme yoksa erişilebilirlik metniyle Watch Ad düğmesini dene.
-        if (loopStep == AutoLoopStep.CLICK_FREE && _autoClickWatchAd.value) {
+        // Erişilebilirlik ağacındaki Ücretsiz / Watch Ad kontrolünü tek sefer değil,
+        // her uygun turda dene. Görsel şablon eşleşmemesi bu yolu kapatmamalı.
+        val freeNodeRetryReady = lastFreeTapAtMs == 0L ||
+            now - lastFreeTapAtMs >= LOOP_BUTTON_RETRY_MS
+        if (_autoClickWatchAd.value && freeNodeRetryReady &&
+            (loopStep == AutoLoopStep.CLICK_FREE || loopStep == AutoLoopStep.WAIT_AD_START)
+        ) {
             if (tryClickWatchAdNode(pkg, windowClass, root, setOf(pkg))) {
+                lastFreeTapAtMs = now
+                _freeTapCount.value = _freeTapCount.value + 1
                 loopStep = AutoLoopStep.WAIT_AD_START
                 nextLoopActionAtMs = now + WAIT_AD_START_MS
-                _currentStepLabel.value = "Reklam başlatıldı · X bekleniyor"
+                _currentStepLabel.value = "Ücretsiz düğümü tıklandı · reklam/X bekleniyor"
+                pushLog("Erişilebilirlik Ücretsiz/Watch Ad düğmesine tıklama gönderildi")
                 return
             }
         }
 
         if (hasGameTemplates) {
-            // 55 deneme gibi SONLU bir sınır yok: ekran değişene kadar sonsuza dek taramaya devam et.
-            // WAIT_AD_START'ın her tur başındaki X taraması reklam kapanışını kesintisiz sürdürür.
-            loopStep = AutoLoopStep.WAIT_AD_START
+            // Şablonlar kayıtlı olsa bile eşleşme olmaması döngüyü kilitlemez.
+            // CLICK_FREE aşamasında kal: sonraki turda görsel + erişilebilirlik kontrolleri yenilenir.
+            if (loopStep != AutoLoopStep.WAIT_AD_START) {
+                loopStep = AutoLoopStep.CLICK_FREE
+            }
             nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
             _currentStepLabel.value = if (canScanCloseX) {
-                "Çark / Ücretsiz / Reklam X bekleniyor · sürekli tarama"
+                "Çark / Ücretsiz / Reklam X sürekli taranıyor"
             } else {
-                "Çark / Ücretsiz bekleniyor · sürekli tarama"
+                "Çark / Ücretsiz sürekli taranıyor"
             }
             return
         }
