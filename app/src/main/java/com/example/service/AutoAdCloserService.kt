@@ -681,7 +681,7 @@ class AutoAdCloserService : AccessibilityService() {
         val textCountdown = findCountdownSeconds(node)
         val badgeCountdown = rewardController.findStandaloneCornerCountdown(node, screenW, screenH)
         val activeCountdown = textCountdown ?: badgeCountdown
-        if (activeCountdown != null && activeCountdown > 0) {
+        if (activeCountdown != null && activeCountdown > 0 && closeNodeRepeatCount == 0) {
             rewardController.transition(
                 RewardedSessionState.WAIT_FOR_CLOSE_OR_SKIP,
                 "Geri sayım bekleniyor: $activeCountdown sn",
