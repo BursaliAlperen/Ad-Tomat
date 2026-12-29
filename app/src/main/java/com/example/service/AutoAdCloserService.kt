@@ -552,21 +552,9 @@ class AutoAdCloserService : AccessibilityService() {
             }
         }
 
-        if (hasGameTemplates) {
-            // Şablonlar kayıtlı olsa bile eşleşme olmaması döngüyü kilitlemez.
-            // CLICK_FREE aşamasında kal: sonraki turda görsel + erişilebilirlik kontrolleri yenilenir.
-            if (loopStep != AutoLoopStep.WAIT_AD_START) {
-                loopStep = AutoLoopStep.CLICK_FREE
-            }
-            nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
-            _currentStepLabel.value = if (canScanCloseX) {
-                "Çark / Ücretsiz / Reklam X sürekli taranıyor"
-            } else {
-                "Çark / Ücretsiz sürekli taranıyor"
-            }
-            return
-        }
-
+        // Şablon bulunamadığında koordinat yedeğini devre dışı bırakma.
+        // Oyun UI'si Canvas/SurfaceView ise erişilebilirlik ağacı boş olabilir;
+        // bu durumda kayıtlı kalibre noktaları gerçek dokunma yoludur.
         // Kullanıcı şablonları bilerek silmişse kalibre edilmiş koordinat yedeği.
         // Bu mod da sınırsız döngüdür; her tıklamadan sonra ekranın değişmesi beklenir.
         if (now < nextLoopActionAtMs) return
@@ -595,8 +583,12 @@ class AutoAdCloserService : AccessibilityService() {
                 } else nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
             }
             AutoLoopStep.WAIT_AD_START -> {
-                loopStep = AutoLoopStep.CLICK_WHEEL
+                // Reklam başlamadıysa aynı ödül düğmesini yeniden dene; çarka dönüp
+                // ücretsiz akışını atlama.
+                loopStep = AutoLoopStep.CLICK_FREE
                 nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
+                _currentStepLabel.value = "Reklam başlamadı · Ücretsiz yeniden denenecek"
+                pushLog("Reklam açılmadı; Ücretsiz aşamasına geri dönülüyor")
             }
             AutoLoopStep.COOLDOWN_AFTER_AD, AutoLoopStep.WATCHING_AD -> {
                 loopStep = AutoLoopStep.CLICK_WHEEL
