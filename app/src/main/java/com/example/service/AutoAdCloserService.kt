@@ -872,10 +872,7 @@ class AutoAdCloserService : AccessibilityService() {
         if (now - lastClaimTapAtMs < CLAIM_TAP_COOLDOWN_MS) return false
 
         // 1) Erişilebilirlik metin düğümünden "Dokun ve Al" yakala
-        val claimNode = findFirstNode(root) { node ->
-            val combined = listOfNotNull(node.text, node.contentDescription).joinToString(" ")
-            AdTextPatterns.isClaimTapPrompt(combined)
-        }
+        val claimNode = findClaimTapTarget(root)
         if (claimNode != null) {
             // Metin düğümünün gerçek ekran sınırlarına dokun; ekran merkezine kör tıklama yapma.
             val tapX = if (claimNode.bounds.width > 0) {
@@ -889,7 +886,7 @@ class AutoAdCloserService : AccessibilityService() {
                 lastClaimTapAtMs = now
                 lastActionAtMs = now
                 nextLoopActionAtMs = now + 1_600L
-                pushLog("Dokun ve Al → ekrana 1 kez tıklandı")
+                pushLog("Dokun ve Al → hedef (${tapX.toInt()}, ${tapY.toInt}) tıklama gönderildi")
                 _lastStatus.value = "Dokun ve Al → 1 kez tıklandı"
                 _currentStepLabel.value = "Ödül alındı (1× dokun)"
                 return true
@@ -918,7 +915,7 @@ class AutoAdCloserService : AccessibilityService() {
                         lastClaimTapAtMs = now
                         lastActionAtMs = now
                         nextLoopActionAtMs = now + 1_600L
-                        pushLog("Dokun ve Al şablonu %${(match.score * 100).roundToInt()} → ekrana 1 kez tıklandı")
+                        pushLog("Dokun ve Al şablonu %${(match.score * 100).roundToInt()} → (${match.tapX.toInt()}, ${match.tapY.toInt()}) tıklandı")
                         _lastStatus.value = "Dokun ve Al → 1 kez tıklandı"
                         _currentStepLabel.value = "Ödül alındı (1× dokun)"
                         return true
@@ -933,6 +930,17 @@ class AutoAdCloserService : AccessibilityService() {
         if (predicate(root)) return root
         for (child in root.children) {
             findFirstNode(child, predicate)?.let { return it }
+        }
+        return null
+    }
+
+    // Canvas/WebView games often expose the prompt as a non-clickable TextView inside a clickable parent.
+    private fun findClaimTapTarget(root: UiNode, clickableAncestor: UiNode? = null): UiNode? {
+        val activeClickable = if (root.isClickable) root else clickableAncestor
+        val combined = listOfNotNull(root.text, root.contentDescription).joinToString(" ")
+        if (AdTextPatterns.isClaimTapPrompt(combined)) return activeClickable ?: root
+        for (child in root.children) {
+            findClaimTapTarget(child, activeClickable)?.let { return it }
         }
         return null
     }
