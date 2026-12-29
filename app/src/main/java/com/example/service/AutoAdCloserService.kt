@@ -95,6 +95,8 @@ class AutoAdCloserService : AccessibilityService() {
     @Volatile private var lastClaimTapAtMs: Long = 0L
     @Volatile private var lastWheelTapAtMs: Long = 0L
     @Volatile private var lastFreeTapAtMs: Long = 0L
+    @Volatile private var spinCycleCount: Int = 0
+    @Volatile private var adCycleCount: Int = 0
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -471,6 +473,7 @@ class AutoAdCloserService : AccessibilityService() {
         }
 
         if (closeTapped) {
+            if (adSessionStartedAtMs == 0L) _adCycleCount.value = _adCycleCount.value + 1
             adSessionStartedAtMs = now
             freeRetriesWithoutAd = 0
             loopStep = AutoLoopStep.WAIT_AD_START
@@ -519,6 +522,7 @@ class AutoAdCloserService : AccessibilityService() {
             if (ok) {
                 lastWheelTapAtMs = now
                 _wheelTapCount.value = _wheelTapCount.value + 1
+                _spinCycleCount.value = _spinCycleCount.value + 1
                 loopStep = AutoLoopStep.CLICK_FREE
                 nextLoopActionAtMs = now + AFTER_WHEEL_DELAY_MS
                 _currentStepLabel.value = "Çark tıklandı · Ücretsiz aranıyor"
@@ -563,6 +567,7 @@ class AutoAdCloserService : AccessibilityService() {
                 if (dispatchHumanTap(tx, ty)) {
                     lastWheelTapAtMs = now
                     _wheelTapCount.value = _wheelTapCount.value + 1
+                    _spinCycleCount.value = _spinCycleCount.value + 1
                     loopStep = AutoLoopStep.CLICK_FREE
                     nextLoopActionAtMs = now + AFTER_WHEEL_DELAY_MS
                     pushLog("Kalibre Çark koordinatı → (${tx.toInt()}, ${ty.toInt()})")
@@ -659,6 +664,7 @@ class AutoAdCloserService : AccessibilityService() {
     ) {
         val now = System.currentTimeMillis()
         if (adSessionStartedAtMs == 0L) {
+            _adCycleCount.value = _adCycleCount.value + 1
             adSessionStartedAtMs = now
             backFallbackCount = 0
             popupDismissAttempts = 0
@@ -1022,7 +1028,9 @@ class AutoAdCloserService : AccessibilityService() {
         return runCatching {
             val path = Path().apply { moveTo(x.coerceAtLeast(2f), y.coerceAtLeast(2f)) }
             val stroke = GestureDescription.StrokeDescription(path, 0L, 75L)
-            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+            val accepted = dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+            if (accepted) _simulationTapCount.value = _simulationTapCount.value + 1
+            accepted
         }.getOrDefault(false)
     }
 
@@ -1242,6 +1250,15 @@ class AutoAdCloserService : AccessibilityService() {
         private val _freeTapCount = MutableStateFlow(0)
         val freeTapCount: StateFlow<Int> = _freeTapCount.asStateFlow()
 
+        private val _spinCycleCount = MutableStateFlow(0)
+        val spinCycleCount: StateFlow<Int> = _spinCycleCount.asStateFlow()
+
+        private val _adCycleCount = MutableStateFlow(0)
+        val adCycleCount: StateFlow<Int> = _adCycleCount.asStateFlow()
+
+        private val _simulationTapCount = MutableStateFlow(0)
+        val simulationTapCount: StateFlow<Int> = _simulationTapCount.asStateFlow()
+
         private val _currentStepLabel = MutableStateFlow("Beklemede")
         val currentStepLabel: StateFlow<String> = _currentStepLabel.asStateFlow()
 
@@ -1312,6 +1329,9 @@ class AutoAdCloserService : AccessibilityService() {
             _skippedCount.value = 0
             _wheelTapCount.value = 0
             _freeTapCount.value = 0
+            _spinCycleCount.value = 0
+            _adCycleCount.value = 0
+            _simulationTapCount.value = 0
             _recentLogs.value = emptyList()
         }
     }

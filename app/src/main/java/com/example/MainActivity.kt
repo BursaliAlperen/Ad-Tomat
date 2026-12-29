@@ -89,6 +89,9 @@ private fun RewardedHomeApp() {
     val skippedCount by AutoAdCloserService.skippedCount.collectAsStateWithLifecycle()
     val wheelTapCount by AutoAdCloserService.wheelTapCount.collectAsStateWithLifecycle()
     val freeTapCount by AutoAdCloserService.freeTapCount.collectAsStateWithLifecycle()
+    val spinCycleCount by AutoAdCloserService.spinCycleCount.collectAsStateWithLifecycle()
+    val adCycleCount by AutoAdCloserService.adCycleCount.collectAsStateWithLifecycle()
+    val simulationTapCount by AutoAdCloserService.simulationTapCount.collectAsStateWithLifecycle()
     val currentStepLabel by AutoAdCloserService.currentStepLabel.collectAsStateWithLifecycle()
     val liveStatus by AutoAdCloserService.lastStatus.collectAsStateWithLifecycle()
     val recentLogs by AutoAdCloserService.recentLogs.collectAsStateWithLifecycle()
@@ -412,6 +415,9 @@ private fun RewardedHomeApp() {
                     tapPoints = tapPoints,
                     wheelTapCount = wheelTapCount,
                     freeTapCount = freeTapCount,
+                    spinCycleCount = spinCycleCount,
+                    adCycleCount = adCycleCount,
+                    simulationTapCount = simulationTapCount,
                     skippedCount = skippedCount,
                     currentStepLabel = currentStepLabel,
                     liveStatus = liveStatus,

@@ -113,6 +113,9 @@ fun HomeScreen(
     tapPoints: AutomationTapPoints,
     wheelTapCount: Int,
     freeTapCount: Int,
+    spinCycleCount: Int,
+    adCycleCount: Int,
+    simulationTapCount: Int,
     skippedCount: Int,
     currentStepLabel: String,
     liveStatus: String,
@@ -171,6 +174,9 @@ fun HomeScreen(
                 selectedCount = selectedPackages.size,
                 wheelTapCount = wheelTapCount,
                 freeTapCount = freeTapCount,
+                spinCycleCount = spinCycleCount,
+                adCycleCount = adCycleCount,
+                simulationTapCount = simulationTapCount,
                 skippedCount = skippedCount,
                 currentStepLabel = currentStepLabel,
                 liveStatus = liveStatus,
@@ -808,6 +814,9 @@ private fun HomeHeroCard(
     selectedCount: Int,
     wheelTapCount: Int,
     freeTapCount: Int,
+    spinCycleCount: Int,
+    adCycleCount: Int,
+    simulationTapCount: Int,
     skippedCount: Int,
     currentStepLabel: String,
     liveStatus: String,
@@ -947,6 +956,27 @@ private fun HomeHeroCard(
                     HeroMiniStat(
                         label = stringResource(R.string.stat_closed_x),
                         value = "$skippedCount",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HeroMiniStat(
+                        label = "Spin Döngüsü #",
+                        value = "$spinCycleCount",
+                        modifier = Modifier.weight(1f)
+                    )
+                    HeroMiniStat(
+                        label = "Reklam Döngüsü #",
+                        value = "$adCycleCount",
+                        modifier = Modifier.weight(1f)
+                    )
+                    HeroMiniStat(
+                        label = "Simülasyon Tıklaması",
+                        value = "$simulationTapCount",
                         modifier = Modifier.weight(1f)
                     )
                 }
