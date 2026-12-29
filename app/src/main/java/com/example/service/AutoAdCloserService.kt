@@ -677,7 +677,17 @@ class AutoAdCloserService : AccessibilityService() {
         val windowKey = "$pkg::$windowClass"
         if (now - lastActionAtMs < ACTION_COOLDOWN_MS) return
 
-        // Geri sayım varsa ödül kaybını önlemek için bekle
+        // X/Kapat görselini geri sayımdan ÖNCE tara. Kullanıcı X görünürse
+        // gecikmeden kapatılmasını istiyor; geri sayım X taramasını engellememeli.
+        if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
+            val visionHit = tryVisionCloseAndTap(
+                contextLabel = "Reklam X öncelikli",
+                allowBottomLeftArrow = pkg !in _selectedPackages.value
+            )
+            if (visionHit) return
+        }
+
+        // Görsel X bulunmadıysa geri sayım sırasında diğer kapatma yöntemlerine geçme.
         val textCountdown = findCountdownSeconds(node)
         val badgeCountdown = rewardController.findStandaloneCornerCountdown(node, screenW, screenH)
         val activeCountdown = textCountdown ?: badgeCountdown
@@ -688,11 +698,11 @@ class AutoAdCloserService : AccessibilityService() {
                 countdownSec = activeCountdown
             )
             _currentStepLabel.value = "Geri sayım: $activeCountdown sn"
-            _lastStatus.value = "Geri sayım: $activeCountdown sn (ödül korunuyor)"
+            _lastStatus.value = "Geri sayım: $activeCountdown sn"
             return
         }
 
-        // 1) Erişilebilirlik düğümünden X / ← / Close / Skip
+        // Erişilebilirlik düğümünden X / ← / Close / Skip
         val closeNode = rewardController.findPrioritizedCloseOrSkipNode(
             root = node,
             screenWidth = screenW,
@@ -714,15 +724,8 @@ class AutoAdCloserService : AccessibilityService() {
 
         val isTargetGameWindow = pkg in _selectedPackages.value && !isAdActivityOrClass(pkg, windowClass)
 
-        // 2) Düğüm yoksa / çalışmadıysa: GERÇEK takeScreenshot() → Kırpılmış X → Oto-X (+ AdMob sol-alt ← ok)
-        if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
-            val visionHit = tryVisionCloseAndTap("Reklam görsel", allowBottomLeftArrow = !isTargetGameWindow)
-            if (visionHit) {
-                lastActionAtMs = now
-                return
-            }
-        }
-
+        // Görsel X taraması reklam geri sayımından önce yapıldı; burada yalnızca düğüm
+        // tıklaması başarısızsa sonraki watcher turunda yeniden görsel tarama yapılır.
         val elapsedAdMs = now - adSessionStartedAtMs
         // KRİTİK: Hedef oyun penceresindeyken ASLA GLOBAL_ACTION_BACK basma ("Blobs'tan çıkılsın mı?" açılıyor!)
         if (!isTargetGameWindow && elapsedAdMs in 4_000L..120_000L && backFallbackCount < 2) {
