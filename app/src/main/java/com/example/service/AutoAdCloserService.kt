@@ -523,6 +523,13 @@ class AutoAdCloserService : AccessibilityService() {
 
 
 
+        // Animasyon penceresinde çarkın merkezine tekrar dokunma. Erişilebilirlik
+        // ağacı üzerinden Ücretsiz/Watch Ad aranması yukarıda tamamlandı.
+        if (spinTapUntilMs > now) {
+            _currentStepLabel.value = "Çark animasyonu izleniyor · Ücretsiz bekleniyor"
+            return
+        }
+
         // Çark görseli ekrandaysa, aynı buton hâlâ görünüyorsa tekrar dene.
         // Böylece dispatchGesture true dönse bile oyun tıklamayı almadıysa akış kilitlenmez.
         if (wheelMatch != null) {
@@ -571,12 +578,7 @@ class AutoAdCloserService : AccessibilityService() {
             }
         }
 
-        // Animasyon penceresinde çarkın merkezine tekrar dokunma. Erişilebilirlik
-        // ağacı üzerinden Ücretsiz/Watch Ad aranması yukarıda tamamlandı.
-        if (spinTapUntilMs > now) {
-            _currentStepLabel.value = "Çark animasyonu izleniyor · Ücretsiz bekleniyor"
-            return
-        }
+
 
         // Sadece kaydedilmiş görsel şablonlarıyla tıkla. Koordinat yedeği KAPALI:
         // eşleşme yoksa yeni kare alıp tara; asla tahmini noktaya dokunma.
