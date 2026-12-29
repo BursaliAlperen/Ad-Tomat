@@ -26,7 +26,7 @@ data class ScreenShotMatch(
  * ve şablon eşleştirme + otomatik köşe X algılamayı orijinal ekran koordinatlarına ölçekler.
  */
 object VisionCloseHelper {
-    private const val MIN_CAPTURE_INTERVAL_MS = 1_100L
+    private const val MIN_CAPTURE_INTERVAL_MS = 350L
     private const val SCAN_MAX_LONG_SIDE = 768
 
     @Volatile
