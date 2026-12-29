@@ -521,13 +521,7 @@ class AutoAdCloserService : AccessibilityService() {
             return
         }
 
-        // Animasyon penceresinde çarkın merkezine tekrar dokunma.
-        // Her watcher turunda yeni kare alınır; Ücretsiz görünürse üstteki dal işler.
-        // Süre dolduğunda çark hâlâ görünüyorsa kontrollü yeniden deneme yapılır.
-        if (spinTapUntilMs > now) {
-            _currentStepLabel.value = "Çark animasyonu izleniyor · Ücretsiz bekleniyor"
-            return
-        }
+
 
         // Çark görseli ekrandaysa, aynı buton hâlâ görünüyorsa tekrar dene.
         // Böylece dispatchGesture true dönse bile oyun tıklamayı almadıysa akış kilitlenmez.
@@ -575,6 +569,13 @@ class AutoAdCloserService : AccessibilityService() {
                 pushLog("Erişilebilirlik Ücretsiz/Watch Ad düğmesine tıklama gönderildi")
                 return
             }
+        }
+
+        // Animasyon penceresinde çarkın merkezine tekrar dokunma. Erişilebilirlik
+        // ağacı üzerinden Ücretsiz/Watch Ad aranması yukarıda tamamlandı.
+        if (spinTapUntilMs > now) {
+            _currentStepLabel.value = "Çark animasyonu izleniyor · Ücretsiz bekleniyor"
+            return
         }
 
         // Şablon bulunamadığında koordinat yedeğini devre dışı bırakma.
