@@ -131,6 +131,21 @@ object VisionCloseHelper {
         val (buf, scales) = downscaleForScan(fullBitmap, realScreenW, realScreenH)
         val (sx, sy) = ScreenCoordinateMapper.scaleFactors(buf.width, buf.height, realScreenW, realScreenH)
 
+        // ÖNCELİK: Google Play yönlendirme kartı ortada açılır ve gerçek kapatma X'i
+        // kartın sağ üstündedir. Toolbar/overlay üzerindeki X şablonları bunu gölgelememeli.
+        // Bu özel tarama kayıtlı şablonlardan bağımsız çalışır.
+        if (searchCenterPopupX) {
+            val popupHit = ScreenTemplateMatcher.findCenterPopupCloseX(buf)
+            if (popupHit != null) {
+                return ScreenShotMatch(
+                    tapX = popupHit.x * sx,
+                    tapY = popupHit.y * sy,
+                    score = popupHit.score,
+                    label = popupHit.label
+                )
+            }
+        }
+
         // 1) Önce kullanıcının kırptığı X / Kapat şablonlarını TÜM EKRANDA ve çoklu ölçekte dene
         val savedX = TemplateStorage.templatesOf(TemplateKind.CLOSE_X)
         var best: MatchResult? = null
@@ -160,19 +175,6 @@ object VisionCloseHelper {
                 score = best.score,
                 label = best.label
             )
-        }
-
-        // 2) Şablon eşleşmediyse: Google Play mini penceresi varsa önce kart sağ-üst X'ini ara
-        if (allowAutoX && searchCenterPopupX) {
-            val popupHit = ScreenTemplateMatcher.findCenterPopupCloseX(buf)
-            if (popupHit != null) {
-                return ScreenShotMatch(
-                    tapX = popupHit.x * sx,
-                    tapY = popupHit.y * sy,
-                    score = popupHit.score,
-                    label = popupHit.label
-                )
-            }
         }
 
         // 3) Köşelerde hızlı otomatik X (ve sadece reklamdaysa sol-alt ← oku)
