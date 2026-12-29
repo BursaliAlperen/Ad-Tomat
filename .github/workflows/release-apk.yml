@@ -28,7 +28,7 @@ jobs:
   build-release:
     # Normal küçük commit'lerde APK derleme. Büyük sürüm için commit mesajına [release],
     # [release:minor] veya [release:major] eklenir.
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]') || contains(github.event.head_commit.message, '[release:minor]') || contains(github.event.head_commit.message, '[release:major]')
     runs-on: ubuntu-latest
 
     steps:
