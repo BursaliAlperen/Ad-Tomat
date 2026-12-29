@@ -1011,6 +1011,8 @@ class AutoAdCloserService : AccessibilityService() {
 
     private fun clearAdSession() {
         adSessionStartedAtMs = 0L
+        spinTapUntilMs = 0L
+        lastSpinTapAtMs = 0L
         popupDismissAttempts = 0
         closeNodeRepeatCount = 0
         backFallbackCount = 0
