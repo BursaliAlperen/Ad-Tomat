@@ -997,7 +997,8 @@ class AutoAdCloserService : AccessibilityService() {
                         if (cur !== liveNode) recycleSafely(cur)
                         cur = nextParent
                         depth++
-                    }                    if (cur != null && cur !== liveNode) recycleSafely(cur)
+                    }
+                    if (cur != null && cur !== liveNode) recycleSafely(cur)
                     recycleSafely(liveNode)
                 }
                 recycleSafely(liveRoot)
