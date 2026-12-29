@@ -388,7 +388,6 @@ class AutoAdCloserService : AccessibilityService() {
         screenH: Int,
         now: Long
     ) {
-        if (now < nextLoopActionAtMs) return
         val pts = _tapPoints.value.clamped()
 
         // WAIT_AD_START: önce ekranda hala yeşil ÜCRETSİZ veya Çark butonu var mı bak;
@@ -426,6 +425,10 @@ class AutoAdCloserService : AccessibilityService() {
                 return
             }
 
+            // Reklam açılış beklemesinde bile her canlı karede X tara.
+            // Ancak çark/ücretsiz akışını bekleme süresi dolmadan ilerletme.
+            if (now < nextLoopActionAtMs) return
+
             if (!freeStillVisible && !wheelStillVisible) {
                 // Ekranda ne Çark ne ÜCRETSİZ var → muhtemelen video/playable reklam veya Sıralama açık!
                 // Reklam üstüne veya Sıralama'ya körlemesine tıklamamak için sadece X tara.
@@ -459,6 +462,10 @@ class AutoAdCloserService : AccessibilityService() {
             nextLoopActionAtMs = now + 700L
             return
         }
+
+        // Normal çark/ücretsiz adımlarında bekleme süresini koru.
+        // WAIT_AD_START yukarıda özellikle her tarama döngüsünde X kontrolü yapar.
+        if (now < nextLoopActionAtMs) return
 
         when (loopStep) {
             AutoLoopStep.CLICK_WHEEL -> {
