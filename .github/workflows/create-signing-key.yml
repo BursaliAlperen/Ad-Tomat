@@ -1,0 +1,54 @@
+name: Create persistent Android signing key
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  create-signing-key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate one-time persistent release keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p signing-bundle
+          STORE_PASSWORD="$(openssl rand -base64 32 | tr -d '\n')"
+          KEY_PASSWORD="$(openssl rand -base64 32 | tr -d '\n')"
+          keytool -genkeypair \
+            -keystore signing-bundle/my-upload-key.jks \
+            -storetype JKS \
+            -storepass "$STORE_PASSWORD" \
+            -keypass "$KEY_PASSWORD" \
+            -alias upload \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Ad-Tomat Android Release, OU=Mobile, O=BursaliAlperen, L=Unknown, ST=Unknown, C=NL" \
+            -noprompt
+          cat > signing-bundle/SIGNING-INFO.txt <<EOF
+          Ad-Tomat persistent Android release signing key
+          Keep this file and my-upload-key.jks private. Do not commit either file.
+          
+          GitHub Actions secrets to create:
+          KEYSTORE_BASE64 = base64 encoding of my-upload-key.jks (single line)
+          STORE_PASSWORD = $STORE_PASSWORD
+          KEY_PASSWORD = $KEY_PASSWORD
+          
+          Key alias: upload
+          
+          Android/Termux command after extracting the ZIP:
+          base64 -w 0 my-upload-key.jks
+          
+          Copy the command output into the GitHub secret KEYSTORE_BASE64.
+          EOF
+          chmod 600 signing-bundle/my-upload-key.jks signing-bundle/SIGNING-INFO.txt
+      - name: Upload signing bundle (download once and store securely)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ad-tomat-persistent-signing-key
+          path: signing-bundle/
+          if-no-files-found: error
+          retention-days: 7
