@@ -10,42 +10,49 @@ jobs:
   create-signing-key:
     runs-on: ubuntu-latest
     steps:
-      - name: Generate one-time persistent release keystore
+      - name: Generate one-time persistent debug keystore
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p signing-bundle
-          STORE_PASSWORD="$(openssl rand -base64 32 | tr -d '\n')"
-          KEY_PASSWORD="$(openssl rand -base64 32 | tr -d '\n')"
           keytool -genkeypair \
-            -keystore signing-bundle/my-upload-key.jks \
+            -keystore signing-bundle/debug.keystore \
             -storetype JKS \
-            -storepass "$STORE_PASSWORD" \
-            -keypass "$KEY_PASSWORD" \
-            -alias upload \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
             -keyalg RSA \
             -keysize 2048 \
             -validity 10000 \
-            -dname "CN=Ad-Tomat Android Release, OU=Mobile, O=BursaliAlperen, L=Unknown, ST=Unknown, C=NL" \
+            -dname "CN=Ad-Tomat Android, OU=Mobile, O=BursaliAlperen, C=NL" \
             -noprompt
-          cat > signing-bundle/SIGNING-INFO.txt <<EOF
-          Ad-Tomat persistent Android release signing key
-          Keep this file and my-upload-key.jks private. Do not commit either file.
+          base64 -w 0 signing-bundle/debug.keystore > signing-bundle/DEBUG_KEYSTORE_BASE64.txt
+          printf '\n' >> signing-bundle/DEBUG_KEYSTORE_BASE64.txt
+          cat > signing-bundle/SETUP.txt <<'EOF'
+          Ad-Tomat persistent Android signing key
           
-          GitHub Actions secrets to create:
-          KEYSTORE_BASE64 = base64 encoding of my-upload-key.jks (single line)
-          STORE_PASSWORD = $STORE_PASSWORD
-          KEY_PASSWORD = $KEY_PASSWORD
+          NO TERMUX REQUIRED.
           
-          Key alias: upload
+          1. Download this workflow's artifact and open the ZIP on Android.
+          2. Open DEBUG_KEYSTORE_BASE64.txt with a text editor.
+          3. Copy the entire single-line text.
+          4. Open GitHub repository Settings > Secrets and variables > Actions.
+          5. Create ONE repository secret:
+             Name: DEBUG_KEYSTORE_BASE64
+             Value: paste the full text from DEBUG_KEYSTORE_BASE64.txt
+          6. Save the secret. Future APK builds will use this same signing key.
           
-          Android/Termux command after extracting the ZIP:
-          base64 -w 0 my-upload-key.jks
+          The keystore uses the Android debug signing alias/password expected by
+          the existing Gradle debugConfig. Do not publish or share the artifact.
+          Keep a private backup of debug.keystore.
           
-          Copy the command output into the GitHub secret KEYSTORE_BASE64.
+          IMPORTANT: This key cannot match an APK previously signed with a
+          temporary runner-generated key. That old installation must be removed
+          once before installing the first APK signed with this persistent key.
+          After that one-time migration, later APK updates can install over it.
           EOF
-          chmod 600 signing-bundle/my-upload-key.jks signing-bundle/SIGNING-INFO.txt
-      - name: Upload signing bundle (download once and store securely)
+          chmod 600 signing-bundle/debug.keystore signing-bundle/DEBUG_KEYSTORE_BASE64.txt signing-bundle/SETUP.txt
+      - name: Upload signing bundle (download and store securely)
         uses: actions/upload-artifact@v4
         with:
           name: ad-tomat-persistent-signing-key
