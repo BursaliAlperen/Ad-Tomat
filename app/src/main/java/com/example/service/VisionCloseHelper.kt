@@ -186,7 +186,7 @@ object VisionCloseHelper {
     fun findTemplateMatch(
         fullBitmap: Bitmap,
         kind: TemplateKind,
-        threshold: Float = 0.74f,
+        threshold: Float = 0.65f,
         realScreenW: Int = fullBitmap.width,
         realScreenH: Int = fullBitmap.height
     ): ScreenShotMatch? {
@@ -204,7 +204,8 @@ object VisionCloseHelper {
                 templateSourceScreenH = tmpl.sourceScreenH,
                 threshold = threshold,
                 label = kind.label,
-                searchCornersOnly = false
+                searchCornersOnly = false,
+                allowMultiScale = true
             )
             if (hit != null && (best == null || hit.score > best.score)) {
                 best = hit

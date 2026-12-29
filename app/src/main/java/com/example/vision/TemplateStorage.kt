@@ -156,8 +156,10 @@ object TemplateStorage {
         }.isSuccess
         if (!ok) return null
 
-        val savedSrcW = if (sourceScreenW > 0) (sourceScreenW * downscale).toInt().coerceAtLeast(1) else 0
-        val savedSrcH = if (sourceScreenH > 0) (sourceScreenH * downscale).toInt().coerceAtLeast(1) else 0
+        // Galeriden önceden kırpılmış küçük görsel (ör. 166x138) seçildiyse ekran boyutu sanıp 4-5x büyütme!
+        val isFullScreenSource = sourceScreenW >= 480 && sourceScreenH >= 360
+        val savedSrcW = if (isFullScreenSource) (sourceScreenW * downscale).toInt().coerceAtLeast(1) else 0
+        val savedSrcH = if (isFullScreenSource) (sourceScreenH * downscale).toInt().coerceAtLeast(1) else 0
 
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()

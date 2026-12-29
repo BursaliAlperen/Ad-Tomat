@@ -8,6 +8,8 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.PowerManager
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.MainActivity
@@ -80,6 +82,8 @@ class AutoAdCloserService : AccessibilityService() {
     @Volatile private var lastClickTime: Long = 0L
     @Volatile private var lastActionAtMs: Long = 0L
     @Volatile private var lastWindowKey: String? = null
+    @Volatile private var lastActivityPkg: String = ""
+    @Volatile private var lastActivityClassName: String = ""
     @Volatile private var popupDismissAttempts: Int = 0
     @Volatile private var closeNodeRepeatCount: Int = 0
     @Volatile private var backFallbackCount: Int = 0
@@ -176,6 +180,11 @@ class AutoAdCloserService : AccessibilityService() {
         val pkg = event.packageName?.toString().orEmpty()
         val className = event.className?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName) return
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && className.isNotEmpty()) {
+            lastActivityPkg = pkg
+            lastActivityClassName = className
+        }
 
         val now = System.currentTimeMillis()
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
@@ -292,8 +301,7 @@ class AutoAdCloserService : AccessibilityService() {
             lastTargetSeenAtMs = now
         }
 
-        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(320)
-        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(320)
+        val (screenW, screenH) = readRealScreenSize()
         val targetToReturn = lastActiveTargetPackage ?: selected.firstOrNull()
 
         // 1) Play Store / Chrome yönlendirmesini ANINDA kapat ve oyuna dön
@@ -308,7 +316,13 @@ class AutoAdCloserService : AccessibilityService() {
         // 2) Bilinen reklam penceresi veya DOĞRULANMIŞ tam ekran Google reklam overlay'i
         // (Hedef oyun penceresindeki "Ödül Kaydı" / "Büyük Ödül" / küçük banner ASLA reklam sayılmaz!)
         val adWindow = roots.firstOrNull { (pkg, cls, node) ->
+            val effectiveCls = if (pkg == lastActivityPkg && lastActivityClassName.isNotEmpty()) {
+                lastActivityClassName
+            } else {
+                cls
+            }
             isAdActivityOrClass(pkg, cls) ||
+                isAdActivityOrClass(pkg, effectiveCls) ||
                 if (pkg in selected) {
                     rewardNetworkDetector.isConfirmedInAppAdOverlay(node, screenW, screenH)
                 } else {
@@ -387,10 +401,10 @@ class AutoAdCloserService : AccessibilityService() {
             if (frame != null) {
                 val (bmp, rw, rh) = frame
                 if (TemplateStorage.templatesOf(TemplateKind.FREE).isNotEmpty()) {
-                    freeStillVisible = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.70f, realScreenW = rw, realScreenH = rh) != null
+                    freeStillVisible = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.64f, realScreenW = rw, realScreenH = rh) != null
                 }
                 if (!freeStillVisible && TemplateStorage.templatesOf(TemplateKind.WHEEL).isNotEmpty()) {
-                    wheelStillVisible = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.70f, realScreenW = rw, realScreenH = rh) != null
+                    wheelStillVisible = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.64f, realScreenW = rw, realScreenH = rh) != null
                 }
                 if (!freeStillVisible && !wheelStillVisible && (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())) {
                     hitXFromSameFrame = tryVisionCloseWithBitmap(
@@ -417,7 +431,7 @@ class AutoAdCloserService : AccessibilityService() {
                 // Reklam üstüne veya Sıralama'ya körlemesine tıklamamak için sadece X tara.
                 val hasGameTemplates = TemplateStorage.templatesOf(TemplateKind.FREE).isNotEmpty() ||
                     TemplateStorage.templatesOf(TemplateKind.WHEEL).isNotEmpty()
-                if (hasGameTemplates && freeRetriesWithoutAd < 14) {
+                if (hasGameTemplates && freeRetriesWithoutAd < 55) {
                     freeRetriesWithoutAd++
                     _currentStepLabel.value = "Reklam X bekleniyor"
                     nextLoopActionAtMs = now + 850L
@@ -456,10 +470,10 @@ class AutoAdCloserService : AccessibilityService() {
                     if (frame != null) {
                         val (bmp, rw, rh) = frame
                         val freeMatch = if (freeTemplates.isNotEmpty()) {
-                            VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.70f, realScreenW = rw, realScreenH = rh)
+                            VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.64f, realScreenW = rw, realScreenH = rh)
                         } else null
                         val wheelMatch = if (freeMatch == null) {
-                            VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.70f, realScreenW = rw, realScreenH = rh)
+                            VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.64f, realScreenW = rw, realScreenH = rh)
                         } else null
                         val closedAdX = if (freeMatch == null && wheelMatch == null && (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())) {
                             tryVisionCloseWithBitmap(
@@ -546,9 +560,9 @@ class AutoAdCloserService : AccessibilityService() {
                         val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
                         if (frame != null) {
                             val (bmp, rw, rh) = frame
-                            val freeMatch = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.70f, realScreenW = rw, realScreenH = rh)
+                            val freeMatch = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.64f, realScreenW = rw, realScreenH = rh)
                             val wheelMatch = if (freeMatch == null && wheelTemplates.isNotEmpty()) {
-                                VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.70f, realScreenW = rw, realScreenH = rh)
+                                VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.64f, realScreenW = rw, realScreenH = rh)
                             } else null
                             val closedAdX = if (freeMatch == null && wheelMatch == null && (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())) {
                                 tryVisionCloseWithBitmap(
@@ -983,8 +997,7 @@ class AutoAdCloserService : AccessibilityService() {
                         if (cur !== liveNode) recycleSafely(cur)
                         cur = nextParent
                         depth++
-                    }
-                    if (cur != null && cur !== liveNode) recycleSafely(cur)
+                    }                    if (cur != null && cur !== liveNode) recycleSafely(cur)
                     recycleSafely(liveNode)
                 }
                 recycleSafely(liveRoot)
@@ -1141,6 +1154,20 @@ class AutoAdCloserService : AccessibilityService() {
             lower == "com.sec.android.app.sbrowser" ||
             lower == "com.google.android.packageinstaller" ||
             lower.startsWith("org.chromium.")
+    }
+
+    private fun readRealScreenSize(): Pair<Int, Int> {
+        val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
+        if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            return bounds.width().coerceAtLeast(320) to bounds.height().coerceAtLeast(320)
+        }
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm?.defaultDisplay?.getRealMetrics(dm)
+        val w = if (dm.widthPixels > 0) dm.widthPixels else resources.displayMetrics.widthPixels
+        val h = if (dm.heightPixels > 0) dm.heightPixels else resources.displayMetrics.heightPixels
+        return w.coerceAtLeast(320) to h.coerceAtLeast(320)
     }
 
     private fun resolveHomeLauncherPackages(): Set<String> {

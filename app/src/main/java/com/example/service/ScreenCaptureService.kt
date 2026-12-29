@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -40,6 +41,8 @@ class ScreenCaptureService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var lastFrameAtMs: Long = 0L
+    private var activeRealW: Int = 0
+    private var activeRealH: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -148,13 +151,44 @@ class ScreenCaptureService : Service() {
             }
         }, handler)
 
-        val dm = DisplayMetrics()
+        if (!recreateVirtualDisplayForCurrentOrientation(projection, handler)) {
+            stopCaptureAndSelf()
+            return
+        }
+
+        _isCapturing.value = true
+    }
+
+    private fun readRealDisplayMetrics(): Triple<Int, Int, Int> {
         val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
+        val dpi = resources.displayMetrics.densityDpi.coerceAtLeast(160)
+        if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.maximumWindowMetrics.bounds
+            return Triple(b.width().coerceAtLeast(320), b.height().coerceAtLeast(320), dpi)
+        }
+        val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         wm?.defaultDisplay?.getRealMetrics(dm)
-        val realW = dm.widthPixels.coerceAtLeast(320)
-        val realH = dm.heightPixels.coerceAtLeast(320)
-        val dpi = dm.densityDpi.coerceAtLeast(160)
+        return Triple(
+            dm.widthPixels.coerceAtLeast(320),
+            dm.heightPixels.coerceAtLeast(320),
+            dm.densityDpi.coerceAtLeast(dpi)
+        )
+    }
+
+    private fun recreateVirtualDisplayForCurrentOrientation(
+        projection: MediaProjection,
+        handler: Handler
+    ): Boolean {
+        val (realW, realH, dpi) = readRealDisplayMetrics()
+        activeRealW = realW
+        activeRealH = realH
+
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+        runCatching { imageReader?.close() }
+        imageReader = null
+        clearLatestFrame()
 
         // Hızlı CPU taraması için yarı çözünürlükte canlı akış (max uzun kenar ~960px)
         val scale = (960f / maxOf(realW, realH).toFloat()).coerceAtMost(1f)
@@ -202,13 +236,23 @@ class ScreenCaptureService : Service() {
             )
         }.getOrNull()
 
-        if (virtualDisplay == null) {
-            stopCaptureAndSelf()
-            return
-        }
+        if (virtualDisplay == null) return false
+        AutoAdCloserService.pushLog("Canlı ekran kaydı/tarama hazır (${capW}×${capH})")
+        return true
+    }
 
-        _isCapturing.value = true
-        AutoAdCloserService.pushLog("Canlı ekran kaydı/tarama başladı (${capW}×${capH})")
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val projection = mediaProjection ?: return
+        val handler = captureHandler ?: return
+        val (realW, realH, _) = readRealDisplayMetrics()
+        if (realW != activeRealW || realH != activeRealH) {
+            handler.post {
+                if (mediaProjection === projection) {
+                    recreateVirtualDisplayForCurrentOrientation(projection, handler)
+                }
+            }
+        }
     }
 
     private fun releaseProjection() {

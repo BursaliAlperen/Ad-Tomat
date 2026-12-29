@@ -128,16 +128,30 @@ object ScreenTemplateMatcher {
             return null
         }
 
-        // Şablonu ekran ölçeğine göre ayarla
-        val baseScaleX = if (templateSourceScreenW > 0) screen.width.toFloat() / templateSourceScreenW.toFloat() else 1f
-        val baseScaleY = if (templateSourceScreenH > 0) screen.height.toFloat() / templateSourceScreenH.toFloat() else 1f
+        // Şablonu ekran ölçeğine göre ORANTILI ayarla (farklı en-boy oranlarında esnetme yapma)
+        val uniformBaseScale = if (templateSourceScreenW > 0 && templateSourceScreenH > 0) {
+            val sx = screen.width.toFloat() / templateSourceScreenW.toFloat()
+            val sy = screen.height.toFloat() / templateSourceScreenH.toFloat()
+            min(sx, sy)
+        } else if (templateSourceScreenW > 0) {
+            screen.width.toFloat() / templateSourceScreenW.toFloat()
+        } else if (templateSourceScreenH > 0) {
+            screen.height.toFloat() / templateSourceScreenH.toFloat()
+        } else {
+            1f
+        }
+        val baseScaleX = uniformBaseScale
+        val baseScaleY = uniformBaseScale
 
         val scaleMultipliers = if (allowMultiScale) {
-            val isLegacyMaxSide = max(template.width, template.height) == 160
+            val isLegacyMaxSide = max(template.width, template.height) == 160 && templateSourceScreenW <= 0
             if (isLegacyMaxSide) {
                 listOf(1.0f, 1.45f, 1.90f, 2.35f, 0.80f)
+            } else if (templateSourceScreenW <= 0 && templateSourceScreenH <= 0) {
+                // Önceden kırpılmış küçük görseller için geniş ölçek aralığı
+                listOf(1.0f, 0.75f, 0.58f, 0.45f, 1.25f)
             } else {
-                listOf(1.0f, 0.80f, 1.25f)
+                listOf(1.0f, 0.85f, 1.15f, 0.72f, 1.32f)
             }
         } else {
             listOf(1.0f)
@@ -356,10 +370,11 @@ object ScreenTemplateMatcher {
         // Köşe X ikonu tipik olarak kısa kenarın %1.2..%5.5 büyüklüğündedir (4px Play/AppLovin X dahil)
         val candidateRadii = linkedSetOf(
             4,
-            (minDim * 0.013f).toInt().coerceAtLeast(5),
-            (minDim * 0.018f).toInt().coerceAtLeast(6),
-            (minDim * 0.024f).toInt().coerceAtLeast(8),
-            (minDim * 0.032f).toInt().coerceAtLeast(10)
+            5,
+            6,
+            (minDim * 0.018f).toInt().coerceAtLeast(7),
+            (minDim * 0.024f).toInt().coerceAtLeast(9),
+            (minDim * 0.032f).toInt().coerceAtLeast(11)
         ).toList()
 
         for ((regionIndex, reg) in regions.withIndex()) {
@@ -642,7 +657,8 @@ object ScreenTemplateMatcher {
             max(abs(iT - bgInner), abs(iB - bgInner)),
             max(abs(iL - bgInner), abs(iR - bgInner))
         )
-        if (innerSpread > 22f) return 0f
+        val maxInnerSpread = if (r <= 4) 22f else 30f
+        if (innerSpread > maxInnerSpread) return 0f
 
         val oT = px(cx, cy - g2) - bgInner
         val oB = px(cx, cy + g2) - bgInner
@@ -655,14 +671,15 @@ object ScreenTemplateMatcher {
             max(abs(oL - oMean), abs(oR - oMean))
         )
         val isUniformOuter = maxOuterDiff <= 34f
-        val isCircularBadge = outerSpread <= 45f && innerSpread <= 16f &&
+        val isCircularBadge = outerSpread <= 45f && innerSpread <= 24f &&
             (oT * oB >= 0f && oL * oR >= 0f)
         if (!isUniformOuter && !isCircularBadge) return 0f
 
         // Kesin merkez piksel kontrastı (boşluk, halka, ← ucu reddedilir)
         val cPos = px(cx, cy) - bgInner
         val cNeg = bgInner - px(cx, cy)
-        if (max(cPos, cNeg) < 38f) return 0f
+        val centerContrast = max(cPos, cNeg)
+        if (centerContrast < 38f) return 0f
         val polarity = if (cPos >= cNeg) 1f else -1f
 
         var diagSum = 0f
@@ -683,20 +700,21 @@ object ScreenTemplateMatcher {
             diagCount += 4
         }
 
-        // SIKI ana yön boşluk kontrolü (N, S, E, W) — "+", "←", "Sıralama" ikonunu eler!
-        val midLo = max(2, (r * 0.55f + 0.5f).toInt())
+        // SIKI ana yön boşluk kontrolü (N, S, E, W) — kalın anti-aliased X çizgilerini korur, "+", "←", "Sıralama"yı eler!
+        val midLo = max(2, (r * 0.65f + 0.5f).toInt())
         val midHi = max(midLo, (r * 0.90f + 0.5f).toInt())
+        val cardinalTol = if (r <= 4) 28f else max(36f, centerContrast * 0.28f)
         for (m in midLo..midHi) {
-            if ((px(cx, cy - m) - bgInner) * polarity > 28f) return 0f
-            if ((px(cx, cy + m) - bgInner) * polarity > 28f) return 0f
-            if ((px(cx - m, cy) - bgInner) * polarity > 28f) return 0f
-            if ((px(cx + m, cy) - bgInner) * polarity > 28f) return 0f
+            if ((px(cx, cy - m) - bgInner) * polarity > cardinalTol) return 0f
+            if ((px(cx, cy + m) - bgInner) * polarity > cardinalTol) return 0f
+            if ((px(cx - m, cy) - bgInner) * polarity > cardinalTol) return 0f
+            if ((px(cx + m, cy) - bgInner) * polarity > cardinalTol) return 0f
         }
 
         val hitRatio = diagHits.toFloat() / diagCount.toFloat()
         if (hitRatio < 0.85f) return 0f
         val contrastStrength = (diagSum / diagCount.toFloat() / 120f).coerceIn(0f, 1f)
-        val flatness = 1f - (innerSpread / 30f).coerceIn(0f, 1f)
+        val flatness = 1f - (innerSpread / 34f).coerceIn(0f, 1f)
         return (0.50f * hitRatio + 0.35f * contrastStrength + 0.15f * flatness).coerceIn(0f, 1f)
     }
 
