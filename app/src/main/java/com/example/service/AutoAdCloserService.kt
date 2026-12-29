@@ -37,6 +37,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -503,7 +506,7 @@ class AutoAdCloserService : AccessibilityService() {
                 return
             }
 
-            val ok = dispatchHumanTap(freeMatch!!.tapX, freeMatch!!.tapY)
+            val ok = dispatchGestureAndAwait(freeMatch!!.tapX, freeMatch!!.tapY)
             if (ok) {
                 lastFreeTapAtMs = now
                 _freeTapCount.value = _freeTapCount.value + 1
@@ -518,22 +521,11 @@ class AutoAdCloserService : AccessibilityService() {
             return
         }
 
-        // Çark animasyonu başladıysa, Ücretsiz henüz görünene kadar aynı Çark düğmesi
-        // koordinatına dokun. Ekran merkezi sabit hedef değildir; oyun düzenine göre değişir.
-        // Bu blok wheelMatch tekrarını da engelleyerek animasyonun
-        // ortasında aynı Çark düğmesine spam yapılmasını önler.
+        // Animasyon penceresinde çarkın merkezine tekrar dokunma.
+        // Her watcher turunda yeni kare alınır; Ücretsiz görünürse üstteki dal işler.
+        // Süre dolduğunda çark hâlâ görünüyorsa kontrollü yeniden deneme yapılır.
         if (spinTapUntilMs > now) {
-            if (now - lastSpinTapAtMs >= SPIN_TAP_INTERVAL_MS) {
-                val tx = spinTapX
-                val ty = spinTapY
-                if (tx >= 0f && ty >= 0f && dispatchHumanTap(tx, ty)) {
-                    lastSpinTapAtMs = now
-                    _currentStepLabel.value = "Çark dönüyor · çark düğmesine dokunuluyor"
-                } else if (tx < 0f || ty < 0f) {
-                    spinTapUntilMs = 0L
-                    pushLog("Çark tekrar dokunuşu iptal: kayıtlı hedef koordinatı yok")
-                }
-            }
+            _currentStepLabel.value = "Çark animasyonu izleniyor · Ücretsiz bekleniyor"
             return
         }
 
@@ -547,7 +539,7 @@ class AutoAdCloserService : AccessibilityService() {
                 return
             }
 
-            val ok = dispatchHumanTap(wheelMatch!!.tapX, wheelMatch!!.tapY)
+            val ok = dispatchGestureAndAwait(wheelMatch!!.tapX, wheelMatch!!.tapY)
             if (ok) {
                 lastWheelTapAtMs = now
                 spinTapX = wheelMatch!!.tapX
@@ -595,7 +587,7 @@ class AutoAdCloserService : AccessibilityService() {
             AutoLoopStep.CLICK_WHEEL -> {
                 val tx = screenW * pts.wheelXRatio
                 val ty = screenH * pts.wheelYRatio
-                if (dispatchHumanTap(tx, ty)) {
+                if (dispatchGestureAndAwait(tx, ty)) {
                     lastWheelTapAtMs = now
                     spinTapX = tx
                     spinTapY = ty
@@ -611,7 +603,7 @@ class AutoAdCloserService : AccessibilityService() {
             AutoLoopStep.CLICK_FREE -> {
                 val tx = screenW * pts.freeXRatio
                 val ty = screenH * pts.freeYRatio
-                if (dispatchHumanTap(tx, ty)) {
+                if (dispatchGestureAndAwait(tx, ty)) {
                     lastFreeTapAtMs = now
                     _freeTapCount.value = _freeTapCount.value + 1
                     loopStep = AutoLoopStep.WAIT_AD_START
@@ -881,7 +873,7 @@ class AutoAdCloserService : AccessibilityService() {
             val tapY = if (claimNode.bounds.height > 0) {
                 (claimNode.bounds.top + claimNode.bounds.bottom) / 2f
             } else screenH * 0.5f
-            val tapped = dispatchHumanTap(tapX, tapY)
+            val tapped = dispatchGestureAndAwait(tapX, tapY)
             if (tapped) {
                 lastClaimTapAtMs = now
                 lastActionAtMs = now
@@ -910,7 +902,7 @@ class AutoAdCloserService : AccessibilityService() {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
                 if (match != null) {
-                    val tapped = dispatchHumanTap(match.tapX, match.tapY)
+                    val tapped = dispatchGestureAndAwait(match.tapX, match.tapY)
                     if (tapped) {
                         lastClaimTapAtMs = now
                         lastActionAtMs = now
@@ -1114,6 +1106,50 @@ class AutoAdCloserService : AccessibilityService() {
             pushLog("Dokunma hatası: ${it.javaClass.simpleName}")
             false
         }
+    }
+
+    /**
+     * dispatchGesture() true only means queued. Wait for Android's completion callback
+     * before advancing the wheel/free/claim state machine.
+     */
+    private suspend fun dispatchGestureAndAwait(x: Float, y: Float): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val completed = withTimeoutOrNull(1_800L) {
+            suspendCancellableCoroutine { continuation ->
+                runCatching {
+                    val (displayW, displayH) = readRealScreenSize()
+                    val safeX = x.coerceIn(1f, (displayW - 2).coerceAtLeast(1).toFloat())
+                    val safeY = y.coerceIn(1f, (displayH - 2).coerceAtLeast(1).toFloat())
+                    val path = Path().apply { moveTo(safeX, safeY) }
+                    val gesture = GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(path, 0L, 110L))
+                        .build()
+                    val accepted = dispatchGesture(
+                        gesture,
+                        object : AccessibilityService.GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription) {
+                                _simulationTapCount.value = _simulationTapCount.value + 1
+                                if (continuation.isActive) continuation.resume(true)
+                            }
+                            override fun onCancelled(gestureDescription: GestureDescription) {
+                                pushLog("Android jesti iptal etti · hedef yeniden taranacak")
+                                if (continuation.isActive) continuation.resume(false)
+                            }
+                        },
+                        android.os.Handler(android.os.Looper.getMainLooper())
+                    )
+                    if (!accepted && continuation.isActive) {
+                        pushLog("Android jesti kuyruğa almadı · tekrar denenecek")
+                        continuation.resume(false)
+                    }
+                }.onFailure {
+                    pushLog("Jest hatası: ${it.javaClass.simpleName}")
+                    if (continuation.isActive) continuation.resume(false)
+                }
+            }
+        }
+        if (completed == null) pushLog("Jest zaman aşımı · hedef tekrar doğrulanacak")
+        return completed == true
     }
 
     private fun findLiveNodeByBoundsOrId(root: AccessibilityNodeInfo, target: UiNode): AccessibilityNodeInfo? {
