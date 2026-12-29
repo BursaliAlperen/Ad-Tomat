@@ -21,4 +21,9 @@ class ScreenCoordinateMapperTest {
         assertEquals(720f, point.first, 0.001f)
         assertEquals(430f, point.second, 0.001f)
     }
+    @Test fun handlesPortraitOrientation() {
+        val point = ScreenCoordinateMapper.mapPoint(425f, 600f, 459, 768, 917, 1536)
+        assertEquals(850f, point.first, 0.001f)
+        assertEquals(1200f, point.second, 0.001f)
+    }
 }
