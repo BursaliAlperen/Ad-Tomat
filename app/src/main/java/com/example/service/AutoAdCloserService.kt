@@ -97,6 +97,8 @@ class AutoAdCloserService : AccessibilityService() {
     @Volatile private var lastFreeTapAtMs: Long = 0L
     @Volatile private var spinTapUntilMs: Long = 0L
     @Volatile private var lastSpinTapAtMs: Long = 0L
+    @Volatile private var spinTapX: Float = -1f
+    @Volatile private var spinTapY: Float = -1f
     @Volatile private var spinCycleCount: Int = 0
     @Volatile private var adCycleCount: Int = 0
 
@@ -491,7 +493,7 @@ class AutoAdCloserService : AccessibilityService() {
         }
 
         // EKRAN DURUMU HER ZAMAN ÖNCELİKLİ: Ücretsiz aşamasında önce Ücretsiz.
-        if (freeMatch != null) {
+        if (freeMatch != null && loopStep != AutoLoopStep.CLICK_WHEEL) {
             spinTapUntilMs = 0L
             lastSpinTapAtMs = 0L
             if (now - lastFreeTapAtMs < LOOP_BUTTON_RETRY_MS) {
@@ -521,11 +523,14 @@ class AutoAdCloserService : AccessibilityService() {
         // ortasında aynı Çark düğmesine spam yapılmasını önler.
         if (spinTapUntilMs > now) {
             if (now - lastSpinTapAtMs >= SPIN_TAP_INTERVAL_MS) {
-                val tx = screenW * 0.5f
-                val ty = screenH * 0.5f
-                if (dispatchHumanTap(tx, ty)) {
+                val tx = spinTapX
+                val ty = spinTapY
+                if (tx >= 0f && ty >= 0f && dispatchHumanTap(tx, ty)) {
                     lastSpinTapAtMs = now
-                    _currentStepLabel.value = "Çark dönüyor · ekrana dokunuluyor"
+                    _currentStepLabel.value = "Çark dönüyor · çark düğmesine dokunuluyor"
+                } else if (tx < 0f || ty < 0f) {
+                    spinTapUntilMs = 0L
+                    pushLog("Çark tekrar dokunuşu iptal: kayıtlı hedef koordinatı yok")
                 }
             }
             return
@@ -544,6 +549,8 @@ class AutoAdCloserService : AccessibilityService() {
             val ok = dispatchHumanTap(wheelMatch!!.tapX, wheelMatch!!.tapY)
             if (ok) {
                 lastWheelTapAtMs = now
+                spinTapX = wheelMatch!!.tapX
+                spinTapY = wheelMatch!!.tapY
                 spinTapUntilMs = now + SPIN_TAP_WINDOW_MS
                 lastSpinTapAtMs = 0L
                 _wheelTapCount.value = _wheelTapCount.value + 1
@@ -589,6 +596,8 @@ class AutoAdCloserService : AccessibilityService() {
                 val ty = screenH * pts.wheelYRatio
                 if (dispatchHumanTap(tx, ty)) {
                     lastWheelTapAtMs = now
+                    spinTapX = tx
+                    spinTapY = ty
                     spinTapUntilMs = now + SPIN_TAP_WINDOW_MS
                     lastSpinTapAtMs = 0L
                     _wheelTapCount.value = _wheelTapCount.value + 1
@@ -1013,6 +1022,8 @@ class AutoAdCloserService : AccessibilityService() {
         adSessionStartedAtMs = 0L
         spinTapUntilMs = 0L
         lastSpinTapAtMs = 0L
+        spinTapX = -1f
+        spinTapY = -1f
         popupDismissAttempts = 0
         closeNodeRepeatCount = 0
         backFallbackCount = 0
@@ -1041,6 +1052,8 @@ class AutoAdCloserService : AccessibilityService() {
         loopStep = AutoLoopStep.CLICK_WHEEL
         spinTapUntilMs = 0L
         lastSpinTapAtMs = 0L
+        spinTapX = -1f
+        spinTapY = -1f
         freeRetriesWithoutAd = 0
         nextLoopActionAtMs = System.currentTimeMillis() + delayMs
         _currentStepLabel.value = AutoLoopStep.CLICK_WHEEL.label
@@ -1067,12 +1080,31 @@ class AutoAdCloserService : AccessibilityService() {
     private fun dispatchHumanTap(x: Float, y: Float): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         return runCatching {
-            val path = Path().apply { moveTo(x.coerceAtLeast(2f), y.coerceAtLeast(2f)) }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 75L)
-            val accepted = dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
-            if (accepted) _simulationTapCount.value = _simulationTapCount.value + 1
+            val (displayW, displayH) = readRealScreenSize()
+            val safeX = x.coerceIn(1f, (displayW - 2).coerceAtLeast(1).toFloat())
+            val safeY = y.coerceIn(1f, (displayH - 2).coerceAtLeast(1).toFloat())
+            val path = Path().apply { moveTo(safeX, safeY) }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 110L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            val accepted = dispatchGesture(
+                gesture,
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription) {
+                        // Android gesture completion does not guarantee that the game accepted the tap.
+                        _simulationTapCount.value = _simulationTapCount.value + 1
+                    }
+                    override fun onCancelled(gestureDescription: GestureDescription) {
+                        pushLog("Android dokunma hareketini iptal etti · hedef yeniden denenecek")
+                    }
+                },
+                android.os.Handler(android.os.Looper.getMainLooper())
+            )
+            if (!accepted) pushLog("Android dokunmayı kabul etmedi · tekrar denenecek")
             accepted
-        }.getOrDefault(false)
+        }.getOrElse {
+            pushLog("Dokunma hatası: ${it.javaClass.simpleName}")
+            false
+        }
     }
 
     private fun findLiveNodeByBoundsOrId(root: AccessibilityNodeInfo, target: UiNode): AccessibilityNodeInfo? {
