@@ -3,6 +3,8 @@ package com.example.service
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.os.Build
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import android.view.Display
 import com.example.vision.MatchResult
 import com.example.vision.PixelBuffer
@@ -86,7 +88,22 @@ object VisionCloseHelper {
             ScreenCaptureService.copyLatestFrame()?.let { return it }
         }
         val bmp = captureBitmap(service, executor, force = force) ?: return null
-        return Triple(bmp, bmp.width, bmp.height)
+        val (displayW, displayH) = readDisplaySize(service)
+        return Triple(bmp, displayW, displayH)
+    }
+
+    private fun readDisplaySize(service: AccessibilityService): Pair<Int, Int> {
+        val wm = service.getSystemService(AccessibilityService.WINDOW_SERVICE) as? WindowManager
+        if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            return bounds.width().coerceAtLeast(320) to bounds.height().coerceAtLeast(320)
+        }
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm?.defaultDisplay?.getRealMetrics(metrics)
+        val width = metrics.widthPixels.takeIf { it > 0 } ?: service.resources.displayMetrics.widthPixels
+        val height = metrics.heightPixels.takeIf { it > 0 } ?: service.resources.displayMetrics.heightPixels
+        return width.coerceAtLeast(320) to height.coerceAtLeast(320)
     }
 
     fun downscaleForScan(full: Bitmap, realScreenW: Int = full.width, realScreenH: Int = full.height): Pair<PixelBuffer, Pair<Float, Float>> {
