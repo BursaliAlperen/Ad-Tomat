@@ -156,10 +156,14 @@ jobs:
             APK_PATH="app/build/outputs/apk/release/app-release.apk"
             APK_MODE="release-signed"
           else
-            echo "KEYSTORE secrets tanımlı değil; sabit debug-imzalı APK oluşturuluyor."
-            ./gradlew :app:assembleDebug $CI_GRADLE_ARGS 2>&1 | tee apk-build.log
-            APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-            APK_MODE="debug-signed"
+            echo "Release anahtarı yok; kalıcı DEBUG_KEYSTORE_BASE64 anahtarıyla imzalanmış, testOnly olmayan Release APK oluşturuluyor."
+            export KEYSTORE_PATH="$PWD/debug.keystore"
+            export STORE_PASSWORD="android"
+            export KEY_PASSWORD="android"
+            export KEY_ALIAS="androiddebugkey"
+            ./gradlew :app:assembleRelease $CI_GRADLE_ARGS 2>&1 | tee apk-build.log
+            APK_PATH="app/build/outputs/apk/release/app-release.apk"
+            APK_MODE="release-signed-with-persistent-debug-key"
           fi
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
           echo "apk_mode=$APK_MODE" >> "$GITHUB_OUTPUT"
