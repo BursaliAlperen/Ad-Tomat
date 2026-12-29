@@ -1,0 +1,200 @@
+package com.example.service
+
+import android.accessibilityservice.AccessibilityService
+import android.graphics.Bitmap
+import android.os.Build
+import android.view.Display
+import com.example.vision.MatchResult
+import com.example.vision.PixelBuffer
+import com.example.vision.ScreenTemplateMatcher
+import com.example.vision.TemplateKind
+import com.example.vision.TemplateStorage
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.concurrent.Executor
+import kotlin.coroutines.resume
+import kotlin.math.max
+
+data class ScreenShotMatch(
+    val tapX: Float,
+    val tapY: Float,
+    val score: Float,
+    val label: String
+)
+
+/**
+ * Android 11+ AccessibilityService.takeScreenshot() ile gerçek ekran görüntüsü alır
+ * ve şablon eşleştirme + otomatik köşe X algılamayı orijinal ekran koordinatlarına ölçekler.
+ */
+object VisionCloseHelper {
+    private const val MIN_CAPTURE_INTERVAL_MS = 1_100L
+    private const val SCAN_MAX_LONG_SIDE = 768
+
+    @Volatile
+    private var lastCaptureAtMs: Long = 0L
+
+    suspend fun captureBitmap(
+        service: AccessibilityService,
+        executor: Executor,
+        force: Boolean = false
+    ): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastCaptureAtMs) < MIN_CAPTURE_INTERVAL_MS) return null
+        lastCaptureAtMs = now
+
+        return suspendCancellableCoroutine { cont ->
+            runCatching {
+                service.takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    executor,
+                    object : AccessibilityService.TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                            val bmp = runCatching {
+                                val hw = Bitmap.wrapHardwareBuffer(
+                                    screenshot.hardwareBuffer,
+                                    screenshot.colorSpace
+                                )
+                                val sw = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                                hw?.recycle()
+                                screenshot.hardwareBuffer.close()
+                                sw
+                            }.getOrNull()
+                            if (cont.isActive) cont.resume(bmp)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                )
+            }.onFailure {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+
+    /**
+     * Önce hızlı MediaProjection canlı karesini (380ms, rate-limit yok) dener;
+     * başlatılmamışsa AccessibilityService.takeScreenshot() yedeğini kullanır.
+     */
+    suspend fun captureFrameWithRealSize(
+        service: AccessibilityService,
+        executor: Executor,
+        force: Boolean = false
+    ): Triple<Bitmap, Int, Int>? {
+        if (!force && ScreenCaptureService.isCapturing.value) {
+            ScreenCaptureService.copyLatestFrame()?.let { return it }
+        }
+        val bmp = captureBitmap(service, executor, force = force) ?: return null
+        return Triple(bmp, bmp.width, bmp.height)
+    }
+
+    fun downscaleForScan(full: Bitmap, realScreenW: Int = full.width, realScreenH: Int = full.height): Pair<PixelBuffer, Pair<Float, Float>> {
+        val longSide = max(full.width, full.height)
+        return if (longSide > SCAN_MAX_LONG_SIDE) {
+            val scale = SCAN_MAX_LONG_SIDE.toFloat() / longSide.toFloat()
+            val nw = (full.width * scale).toInt().coerceAtLeast(16)
+            val nh = (full.height * scale).toInt().coerceAtLeast(16)
+            val buf = PixelBuffer.fromBitmapExact(full, nw, nh)
+            buf to (realScreenW.toFloat() / nw.toFloat() to realScreenH.toFloat() / nh.toFloat())
+        } else {
+            val buf = PixelBuffer.fromBitmapExact(full, full.width, full.height)
+            buf to (realScreenW.toFloat() / full.width.toFloat() to realScreenH.toFloat() / full.height.toFloat())
+        }
+    }
+
+    fun findCloseMatch(
+        fullBitmap: Bitmap,
+        allowAutoX: Boolean,
+        realScreenW: Int = fullBitmap.width,
+        realScreenH: Int = fullBitmap.height
+    ): ScreenShotMatch? {
+        val (buf, scales) = downscaleForScan(fullBitmap, realScreenW, realScreenH)
+        val (sx, sy) = scales
+
+        // 1) Önce kullanıcının kırptığı X / Kapat şablonlarını dene (en yüksek güven)
+        val savedX = TemplateStorage.templatesOf(TemplateKind.CLOSE_X)
+        var best: MatchResult? = null
+        for (tmpl in savedX) {
+            val hit = ScreenTemplateMatcher.findTemplateInScreen(
+                screen = buf,
+                template = tmpl.buffer,
+                templateSourceScreenW = tmpl.sourceScreenW,
+                templateSourceScreenH = tmpl.sourceScreenH,
+                threshold = 0.72f,
+                label = "Kırpılmış X",
+                searchCornersOnly = true
+            ) ?: ScreenTemplateMatcher.findTemplateInScreen(
+                screen = buf,
+                template = tmpl.buffer,
+                templateSourceScreenW = tmpl.sourceScreenW,
+                templateSourceScreenH = tmpl.sourceScreenH,
+                threshold = 0.78f,
+                label = "Kırpılmış X",
+                searchCornersOnly = false
+            )
+            if (hit != null && (best == null || hit.score > best.score)) {
+                best = hit
+            }
+        }
+        if (best != null) {
+            return ScreenShotMatch(
+                tapX = best.x * sx,
+                tapY = best.y * sy,
+                score = best.score,
+                label = best.label
+            )
+        }
+
+        // 2) Şablon eşleşmediyse otomatik 4-köşe X ve ← ok algılayıcısını çalıştır
+        if (allowAutoX) {
+            val autoHit = ScreenTemplateMatcher.findAutoCloseXInCorners(buf)
+            if (autoHit != null) {
+                return ScreenShotMatch(
+                    tapX = autoHit.x * sx,
+                    tapY = autoHit.y * sy,
+                    score = autoHit.score,
+                    label = autoHit.label
+                )
+            }
+        }
+        return null
+    }
+
+    fun findTemplateMatch(
+        fullBitmap: Bitmap,
+        kind: TemplateKind,
+        threshold: Float = 0.74f,
+        realScreenW: Int = fullBitmap.width,
+        realScreenH: Int = fullBitmap.height
+    ): ScreenShotMatch? {
+        val list = TemplateStorage.templatesOf(kind)
+        if (list.isEmpty()) return null
+        val (buf, scales) = downscaleForScan(fullBitmap, realScreenW, realScreenH)
+        val (sx, sy) = scales
+
+        var best: MatchResult? = null
+        for (tmpl in list) {
+            val hit = ScreenTemplateMatcher.findTemplateInScreen(
+                screen = buf,
+                template = tmpl.buffer,
+                templateSourceScreenW = tmpl.sourceScreenW,
+                templateSourceScreenH = tmpl.sourceScreenH,
+                threshold = threshold,
+                label = kind.label,
+                searchCornersOnly = false
+            )
+            if (hit != null && (best == null || hit.score > best.score)) {
+                best = hit
+            }
+        }
+        return best?.let {
+            ScreenShotMatch(
+                tapX = it.x * sx,
+                tapY = it.y * sy,
+                score = it.score,
+                label = it.label
+            )
+        }
+    }
+}

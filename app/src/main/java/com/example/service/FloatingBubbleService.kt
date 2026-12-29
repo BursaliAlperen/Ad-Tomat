@@ -9,7 +9,9 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -38,12 +40,13 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * Mobizen tarzı sistem üstünde yüzen kontrol baloncuğu:
- * - FLAG_KEEP_SCREEN_ON ile otomasyon süresince ekranı HEP AÇIK tutar!
- * - Tek tık: Oto-tıklayıcıyı başlat / duraklat
- * - Çift tık: Ana uygulamayı aç
- * - Sürükleyince kenara yapışır, alttaki X hedefine bırakınca kapanır
- * - ACTION_START_CALIBRATION ile oyun üstünde sürüklenebilir "1 Çark" ve "2 Ücretsiz" hedef pinleri açar
+ * Mobizen tarzı sistem üstünde yüzen kontrol baloncuğu (Galaxy Tab / Taskbar X hatası giderildi!):
+ * - FLAG_KEEP_SCREEN_ON ile ekranı HEP AÇIK tutar.
+ * - Tek tık: Hızlı menüyü aç/kapat (▶/⏸ Başlat-Durdur, ✂ Ekran Kırp, ✕ Baloncuğu Hemen Kapat!).
+ * - Çift tık: Ana uygulamayı aç.
+ * - Uzun bas: Doğrudan canlı ekranı yakala & kırpma ekranını aç.
+ * - Sürükleyince kenara yapışır; alttaki X'e (gerçek getLocationOnScreen merkezi + 105dp mıknatıs)
+ *   bırakınca tüm overlay görünümlerini ANINDA silip kapanır!
  */
 class FloatingBubbleService : Service() {
 
@@ -54,6 +57,11 @@ class FloatingBubbleService : Service() {
     private var bubbleIconBg: GradientDrawable? = null
     private var statusDotBg: GradientDrawable? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
+
+    private var quickMenuView: LinearLayout? = null
+    private var quickMenuParams: WindowManager.LayoutParams? = null
+    private var quickToggleBtn: TextView? = null
+    private var isQuickMenuOpen = false
 
     private var dismissContainer: FrameLayout? = null
     private var dismissCircle: FrameLayout? = null
@@ -75,6 +83,7 @@ class FloatingBubbleService : Service() {
     private var dismissBottomMarginPx = 0
     private var isOverDismissTarget = false
     private var lastTapUpMs = 0L
+    private var viewsRemoved = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -88,10 +97,10 @@ class FloatingBubbleService : Service() {
 
         val density = resources.displayMetrics.density
         bubbleSizePx = (58f * density).toInt()
-        dismissSizePx = (66f * density).toInt()
+        dismissSizePx = (72f * density).toInt()
         pinSizePx = (54f * density).toInt()
         edgeMarginPx = (12f * density).toInt()
-        dismissBottomMarginPx = (44f * density).toInt()
+        dismissBottomMarginPx = (64f * density).toInt()
 
         windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
         if (windowManager == null) {
@@ -101,16 +110,16 @@ class FloatingBubbleService : Service() {
 
         val overlayType = overlayWindowType()
 
-        // 1. Alt ortadaki Mobizen tarzı X kapatma hedefi
+        // 1. Alt ortadaki Mobizen tarzı X kapatma hedefi (Taskbar / NavBar üstünde net görünür)
         dismissCircleBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#CC1F2422"))
-            setStroke((2f * density).toInt(), Color.parseColor("#B3FFFFFF"))
+            setColor(Color.parseColor("#DD1B2220"))
+            setStroke((2.5f * density).toInt(), Color.parseColor("#CCFFFFFF"))
         }
         val dismissIcon = TextView(this).apply {
             text = "✕"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
             gravity = Gravity.CENTER
             contentDescription = getString(R.string.cd_dismiss_bubble)
         }
@@ -123,7 +132,7 @@ class FloatingBubbleService : Service() {
             visibility = View.GONE
             addView(dismissCircle, FrameLayout.LayoutParams(dismissSizePx, dismissSizePx, Gravity.CENTER))
         }
-        val dismissBoxPx = (96f * density).toInt()
+        val dismissBoxPx = (108f * density).toInt()
         dismissParams = WindowManager.LayoutParams(
             dismissBoxPx,
             dismissBoxPx,
@@ -137,7 +146,19 @@ class FloatingBubbleService : Service() {
             y = dismissBottomMarginPx
         }
 
-        // 2. Mobizen tarzı yuvarlak yüzen baloncuk (+ FLAG_KEEP_SCREEN_ON!)
+        // 2. Tek-tık hızlı menü hapı (▶/⏸ Başlat-Durdur, ✂ Kırp, ✕ Kapat)
+        quickMenuView = buildQuickMenu(density)
+        quickMenuParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+
+        // 3. Mobizen tarzı yuvarlak yüzen baloncuk (+ FLAG_KEEP_SCREEN_ON!)
         bubbleIconBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor("#006B58"))
@@ -160,8 +181,8 @@ class FloatingBubbleService : Service() {
         val statusDot = View(this).apply { background = statusDotBg }
 
         bubbleContainer = FrameLayout(this).apply {
-            alpha = 0.92f
-            elevation = 10f * density
+            alpha = 0.94f
+            elevation = 12f * density
             addView(iconView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(
                 statusDot,
@@ -175,12 +196,11 @@ class FloatingBubbleService : Service() {
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
 
-        val initialFlags = computeBubbleFlags(AutoAdCloserService.keepScreenOn.value)
         bubbleParams = WindowManager.LayoutParams(
             bubbleSizePx,
             bubbleSizePx,
             overlayType,
-            initialFlags,
+            computeBubbleFlags(AutoAdCloserService.keepScreenOn.value),
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -193,7 +213,18 @@ class FloatingBubbleService : Service() {
         var touchX = 0f
         var touchY = 0f
         var moved = false
+        var longPressed = false
         val touchSlopPx = (10f * density).toInt()
+        val handler = Handler(Looper.getMainLooper())
+        val longPressRunnable = Runnable {
+            if (!moved) {
+                longPressed = true
+                hideQuickMenu()
+                bubbleContainer?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                Toast.makeText(this, "Ekran yakalanıyor… Kırpma açılacak", Toast.LENGTH_SHORT).show()
+                AutoAdCloserService.captureScreenAndOpenCrop()
+            }
+        }
 
         bubbleContainer?.setOnTouchListener { view, event ->
             val lp = bubbleParams ?: return@setOnTouchListener false
@@ -204,8 +235,11 @@ class FloatingBubbleService : Service() {
                     touchX = event.rawX
                     touchY = event.rawY
                     moved = false
+                    longPressed = false
                     isOverDismissTarget = false
-                    view.animate().alpha(1f).scaleX(1.06f).scaleY(1.06f).setDuration(90).start()
+                    handler.removeCallbacks(longPressRunnable)
+                    handler.postDelayed(longPressRunnable, 550L)
+                    view.animate().alpha(1f).scaleX(1.06f).scaleY(1.06f).setDuration(85).start()
                     true
                 }
 
@@ -214,22 +248,21 @@ class FloatingBubbleService : Service() {
                     val dy = (event.rawY - touchY).toInt()
                     if (!moved && (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx)) {
                         moved = true
+                        handler.removeCallbacks(longPressRunnable)
+                        hideQuickMenu()
                         showDismissTarget()
                     }
                     if (moved) {
                         val curW = resources.displayMetrics.widthPixels
                         val curH = resources.displayMetrics.heightPixels
                         lp.x = (startX + dx).coerceIn(0, (curW - bubbleSizePx).coerceAtLeast(0))
-                        lp.y = (startY + dy).coerceIn(0, (curH - bubbleSizePx).coerceAtLeast(0))
-                        val hovering = isInsideDismissZone(lp.x, lp.y, curW, curH, density)
+                        lp.y = (startY + dy).coerceIn(0, (curH - bubbleSizePx + dismissBottomMarginPx).coerceAtLeast(0))
+                        // GERÇEK ekran pikseli üzerinden çarpışma kontrolü (Galaxy Tab Taskbar dahil!)
+                        val hovering = isFingerOverDismissTarget(event.rawX, event.rawY, density)
                         if (hovering != isOverDismissTarget) {
                             isOverDismissTarget = hovering
                             updateDismissHoverVisual(hovering, density)
                             if (hovering) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        }
-                        if (hovering) {
-                            lp.x = curW / 2 - bubbleSizePx / 2
-                            lp.y = curH - dismissBottomMarginPx - (dismissBoxPx / 2) - (bubbleSizePx / 2)
                         }
                         runCatching { windowManager?.updateViewLayout(view, lp) }
                     }
@@ -237,30 +270,28 @@ class FloatingBubbleService : Service() {
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    view.animate().alpha(0.92f).scaleX(1f).scaleY(1f).setDuration(120).start()
+                    handler.removeCallbacks(longPressRunnable)
+                    view.animate().alpha(0.94f).scaleX(1f).scaleY(1f).setDuration(110).start()
+                    if (longPressed) return@setOnTouchListener true
                     if (moved) {
-                        hideDismissTarget()
-                        if (isOverDismissTarget && event.actionMasked == MotionEvent.ACTION_UP) {
+                        val shouldClose = event.actionMasked == MotionEvent.ACTION_UP &&
+                            (isOverDismissTarget || isFingerOverDismissTarget(event.rawX, event.rawY, density))
+                        if (shouldClose) {
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            Toast.makeText(this, getString(R.string.bubble_closed_toast), Toast.LENGTH_SHORT).show()
-                            stopSelf()
+                            closeBubbleImmediately()
                             return@setOnTouchListener true
                         }
+                        hideDismissTarget()
                         snapToNearestEdge(view, lp)
                     } else if (event.actionMasked == MotionEvent.ACTION_UP) {
                         val now = System.currentTimeMillis()
-                        if (now - lastTapUpMs < 320L) {
+                        if (now - lastTapUpMs < 280L) {
                             lastTapUpMs = 0L
+                            hideQuickMenu()
                             openMainApp()
                         } else {
                             lastTapUpMs = now
-                            val nextEnabled = !AutoAdCloserService.engineEnabled.value
-                            AutoAdCloserService.setEngineEnabled(nextEnabled)
-                            Toast.makeText(
-                                this,
-                                if (nextEnabled) getString(R.string.bubble_resumed_toast) else getString(R.string.bubble_paused_toast),
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            if (isQuickMenuOpen) hideQuickMenu() else showQuickMenuNearBubble(lp, density)
                         }
                     }
                     true
@@ -270,7 +301,6 @@ class FloatingBubbleService : Service() {
             }
         }
 
-        // Canlı motor + FLAG_KEEP_SCREEN_ON senkronizasyonu
         serviceScope.launch {
             combine(
                 AutoAdCloserService.engineEnabled,
@@ -296,8 +326,116 @@ class FloatingBubbleService : Service() {
         }
     }
 
+    private fun buildQuickMenu(density: Float): LinearLayout {
+        val bg = GradientDrawable().apply {
+            cornerRadius = 26f * density
+            setColor(Color.parseColor("#EE081714"))
+            setStroke((1.5f * density).toInt(), Color.parseColor("#4DE0BD"))
+        }
+
+        fun makeActionChip(label: String, textColorHex: String, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                setTextColor(Color.parseColor(textColorHex))
+                setTypeface(Typeface.DEFAULT_BOLD)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                gravity = Gravity.CENTER
+                minimumWidth = (44f * density).toInt()
+                minimumHeight = (44f * density).toInt()
+                val padH = (12f * density).toInt()
+                setPadding(padH, (8f * density).toInt(), padH, (8f * density).toInt())
+                setOnClickListener { onClick() }
+            }
+        }
+
+        val toggleBtn = makeActionChip(
+            label = if (AutoAdCloserService.engineEnabled.value) "⏸ Durdur" else "▶ Başlat",
+            textColorHex = "#4DE0BD"
+        ) {
+            val nextEnabled = !AutoAdCloserService.engineEnabled.value
+            AutoAdCloserService.setEngineEnabled(nextEnabled)
+            Toast.makeText(
+                this,
+                if (nextEnabled) getString(R.string.bubble_resumed_toast) else getString(R.string.bubble_paused_toast),
+                Toast.LENGTH_SHORT
+            ).show()
+            hideQuickMenu()
+        }
+        quickToggleBtn = toggleBtn
+
+        val cropBtn = makeActionChip("✂ Kırp", "#FFFFFF") {
+            hideQuickMenu()
+            Toast.makeText(this, "Ekran yakalanıyor…", Toast.LENGTH_SHORT).show()
+            AutoAdCloserService.captureScreenAndOpenCrop()
+        }
+
+        val closeBtn = makeActionChip("✕", "#FF6B6B") {
+            closeBubbleImmediately()
+        }
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = bg
+            elevation = 14f * density
+            setPadding((6f * density).toInt(), (4f * density).toInt(), (6f * density).toInt(), (4f * density).toInt())
+            addView(toggleBtn)
+            addView(cropBtn)
+            addView(closeBtn)
+        }
+    }
+
+    private fun showQuickMenuNearBubble(lp: WindowManager.LayoutParams, density: Float) {
+        val menu = quickMenuView ?: return
+        val mLp = quickMenuParams ?: return
+        quickToggleBtn?.text = if (AutoAdCloserService.engineEnabled.value) "⏸ Durdur" else "▶ Başlat"
+        val screenW = resources.displayMetrics.widthPixels
+        val estW = (210f * density).toInt()
+        mLp.x = if (lp.x + bubbleSizePx / 2 > screenW / 2) {
+            (lp.x - estW - (8f * density).toInt()).coerceAtLeast(edgeMarginPx)
+        } else {
+            (lp.x + bubbleSizePx + (8f * density).toInt()).coerceAtMost((screenW - estW - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+        }
+        mLp.y = lp.y.coerceAtLeast((16f * density).toInt())
+        if (!isQuickMenuOpen) {
+            runCatching { windowManager?.addView(menu, mLp) }
+            isQuickMenuOpen = true
+        } else {
+            runCatching { windowManager?.updateViewLayout(menu, mLp) }
+        }
+    }
+
+    private fun hideQuickMenu() {
+        if (isQuickMenuOpen) {
+            runCatching { quickMenuView?.let { windowManager?.removeViewImmediate(it) } }
+            isQuickMenuOpen = false
+        }
+    }
+
+    /**
+     * Baloncuğu beklemeden ANINDA ekrandan siler ve servisi kapatır.
+     */
+    private fun closeBubbleImmediately() {
+        Toast.makeText(this, getString(R.string.bubble_closed_toast), Toast.LENGTH_SHORT).show()
+        removeAllOverlayViewsNow()
+        _isRunning.value = false
+        stopSelf()
+    }
+
+    private fun removeAllOverlayViewsNow() {
+        if (viewsRemoved) return
+        viewsRemoved = true
+        hideQuickMenu()
+        hideCalibrationOverlay()
+        runCatching { dismissContainer?.let { windowManager?.removeViewImmediate(it) } }
+        runCatching { bubbleContainer?.let { windowManager?.removeViewImmediate(it) } }
+        dismissContainer = null
+        bubbleContainer = null
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_START_CALIBRATION) {
+            hideQuickMenu()
             showCalibrationOverlay()
         }
         return START_NOT_STICKY
@@ -344,15 +482,10 @@ class FloatingBubbleService : Service() {
                 y = (curH * yRatio - pinSizePx / 2f).toInt().coerceIn(0, (curH - pinSizePx).coerceAtLeast(0))
             }
 
-            var sx = 0
-            var sy = 0
-            var tx = 0f
-            var ty = 0f
+            var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
             frame.setOnTouchListener { v, ev ->
                 when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        sx = lp.x; sy = lp.y; tx = ev.rawX; ty = ev.rawY; true
-                    }
+                    MotionEvent.ACTION_DOWN -> { sx = lp.x; sy = lp.y; tx = ev.rawX; ty = ev.rawY; true }
                     MotionEvent.ACTION_MOVE -> {
                         val w = resources.displayMetrics.widthPixels
                         val h = resources.displayMetrics.heightPixels
@@ -431,9 +564,9 @@ class FloatingBubbleService : Service() {
     }
 
     private fun hideCalibrationOverlay() {
-        runCatching { wheelPinView?.let { windowManager?.removeView(it) } }
-        runCatching { freePinView?.let { windowManager?.removeView(it) } }
-        runCatching { calibrateBarView?.let { windowManager?.removeView(it) } }
+        runCatching { wheelPinView?.let { windowManager?.removeViewImmediate(it) } }
+        runCatching { freePinView?.let { windowManager?.removeViewImmediate(it) } }
+        runCatching { calibrateBarView?.let { windowManager?.removeViewImmediate(it) } }
         wheelPinView = null; wheelPinParams = null
         freePinView = null; freePinParams = null
         calibrateBarView = null; calibrateBarParams = null
@@ -443,9 +576,7 @@ class FloatingBubbleService : Service() {
     private fun computeBubbleFlags(keepScreenOn: Boolean): Int {
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        if (keepScreenOn) {
-            flags = flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        }
+        if (keepScreenOn) flags = flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         return flags
     }
 
@@ -460,25 +591,22 @@ class FloatingBubbleService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        hideQuickMenu()
         val view = bubbleContainer ?: return
         val lp = bubbleParams ?: return
         val curW = resources.displayMetrics.widthPixels
         val curH = resources.displayMetrics.heightPixels
         lp.y = lp.y.coerceIn(0, (curH - bubbleSizePx).coerceAtLeast(0))
-        lp.x = if (lp.x + bubbleSizePx / 2 < curW / 2) {
-            edgeMarginPx
-        } else {
-            (curW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-        }
+        lp.x = if (lp.x + bubbleSizePx / 2 < curW / 2) edgeMarginPx else (curW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
         runCatching { windowManager?.updateViewLayout(view, lp) }
     }
 
     private fun showDismissTarget() {
         val target = dismissContainer ?: return
         target.visibility = View.VISIBLE
-        target.scaleX = 0.72f
-        target.scaleY = 0.72f
-        target.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(140).start()
+        target.scaleX = 0.78f
+        target.scaleY = 0.78f
+        target.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(120).start()
     }
 
     private fun hideDismissTarget() {
@@ -487,7 +615,7 @@ class FloatingBubbleService : Service() {
             .alpha(0f)
             .scaleX(0.75f)
             .scaleY(0.75f)
-            .setDuration(120)
+            .setDuration(110)
             .withEndAction { target.visibility = View.GONE }
             .start()
         isOverDismissTarget = false
@@ -498,52 +626,49 @@ class FloatingBubbleService : Service() {
         val bg = dismissCircleBg ?: return
         if (hovering) {
             bg.setColor(Color.parseColor("#E5D32F2F"))
-            bg.setStroke((3f * density).toInt(), Color.WHITE)
-            circle.animate().scaleX(1.24f).scaleY(1.24f).setDuration(110).start()
+            bg.setStroke((3.5f * density).toInt(), Color.WHITE)
+            circle.animate().scaleX(1.26f).scaleY(1.26f).setDuration(90).start()
         } else {
-            bg.setColor(Color.parseColor("#CC1F2422"))
-            bg.setStroke((2f * density).toInt(), Color.parseColor("#B3FFFFFF"))
-            circle.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+            bg.setColor(Color.parseColor("#DD1B2220"))
+            bg.setStroke((2.5f * density).toInt(), Color.parseColor("#CCFFFFFF"))
+            circle.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
         }
     }
 
-    private fun isInsideDismissZone(
-        bubbleX: Int,
-        bubbleY: Int,
-        screenW: Int,
-        screenH: Int,
-        density: Float
-    ): Boolean {
-        val bubbleCenterX = bubbleX + bubbleSizePx / 2f
-        val bubbleCenterY = bubbleY + bubbleSizePx / 2f
-        val dismissCenterX = screenW / 2f
-        val dismissCenterY = screenH - dismissBottomMarginPx - (48f * density)
-        val magnetRadius = 86f * density
-        return hypot(bubbleCenterX - dismissCenterX, bubbleCenterY - dismissCenterY) <= magnetRadius
+    /**
+     * Galaxy Tab / Taskbar / NavBar / Yatay ekranlarda sıfır kayma ile gerçek X hedef çarpışma testi.
+     */
+    private fun isFingerOverDismissTarget(rawX: Float, rawY: Float, density: Float): Boolean {
+        val circle = dismissCircle ?: return false
+        if (dismissContainer?.visibility != View.VISIBLE) return false
+        val loc = IntArray(2)
+        circle.getLocationOnScreen(loc)
+        val cx = loc[0] + circle.width / 2f
+        val cy = loc[1] + circle.height / 2f
+        val magnetRadius = 104f * density
+        return hypot(rawX - cx, rawY - cy) <= magnetRadius
     }
 
     private fun snapToNearestEdge(view: View, lp: WindowManager.LayoutParams) {
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
-        lp.x = if (lp.x + bubbleSizePx / 2 < screenW / 2) {
-            edgeMarginPx
-        } else {
-            (screenW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-        }
+        lp.x = if (lp.x + bubbleSizePx / 2 < screenW / 2) edgeMarginPx else (screenW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
         lp.y = lp.y.coerceIn(0, (screenH - bubbleSizePx).coerceAtLeast(0))
         runCatching { windowManager?.updateViewLayout(view, lp) }
     }
 
     private fun applyBubbleVisualState(enabled: Boolean) {
+        val density = resources.displayMetrics.density
         if (enabled) {
             bubbleIconBg?.setColor(Color.parseColor("#006B58"))
-            bubbleIconBg?.setStroke((2.5f * resources.displayMetrics.density).toInt(), Color.parseColor("#7BF8DA"))
+            bubbleIconBg?.setStroke((2.5f * density).toInt(), Color.parseColor("#7BF8DA"))
             statusDotBg?.setColor(Color.parseColor("#4DE0BD"))
         } else {
             bubbleIconBg?.setColor(Color.parseColor("#354741"))
-            bubbleIconBg?.setStroke((2.5f * resources.displayMetrics.density).toInt(), Color.parseColor("#9BAEA7"))
+            bubbleIconBg?.setStroke((2.5f * density).toInt(), Color.parseColor("#9BAEA7"))
             statusDotBg?.setColor(Color.parseColor("#FFB779"))
         }
+        quickToggleBtn?.text = if (enabled) "⏸ Durdur" else "▶ Başlat"
     }
 
     private fun openMainApp() {
@@ -556,12 +681,8 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onDestroy() {
-        hideCalibrationOverlay()
         serviceScope.cancel()
-        runCatching { dismissContainer?.let { windowManager?.removeView(it) } }
-        runCatching { bubbleContainer?.let { windowManager?.removeView(it) } }
-        dismissContainer = null
-        bubbleContainer = null
+        removeAllOverlayViewsNow()
         _isRunning.value = false
         super.onDestroy()
     }

@@ -56,6 +56,7 @@ object TargetAppStore {
     private const val KEY_AUTO_CLICK_WATCH_AD = "auto_click_watch_ad"
     private const val KEY_AUTO_WHEEL_FREE_LOOP = "auto_wheel_free_loop"
     private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+    private const val KEY_AUTO_VISION_X = "auto_vision_x"
     private const val KEY_REWARDED_SKIPPED_COUNT = "rewarded_skipped_count"
     private const val KEY_WHEEL_X = "tap_wheel_x"
     private const val KEY_WHEEL_Y = "tap_wheel_y"
@@ -100,6 +101,16 @@ object TargetAppStore {
     fun saveKeepScreenOn(context: Context, enabled: Boolean) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_KEEP_SCREEN_ON, enabled).apply()
+    }
+
+    fun loadAutoVisionX(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_AUTO_VISION_X, true)
+    }
+
+    fun saveAutoVisionX(context: Context, enabled: Boolean) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_AUTO_VISION_X, enabled).apply()
     }
 
     fun loadTapPoints(context: Context): AutomationTapPoints {

@@ -1,16 +1,26 @@
 package com.example
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,10 +53,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.service.AutoAdCloserService
 import com.example.service.FloatingBubbleService
 import com.example.service.InstalledAppItem
+import com.example.service.ScreenCaptureService
 import com.example.service.TargetAppStore
 import com.example.ui.HomeScreen
 import com.example.ui.MobizenPreviewBubble
+import com.example.ui.TemplateCropScreen
 import com.example.ui.theme.ReklamKapaticiTheme
+import com.example.vision.TemplateStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,8 +91,13 @@ private fun RewardedHomeApp() {
     val freeTapCount by AutoAdCloserService.freeTapCount.collectAsStateWithLifecycle()
     val currentStepLabel by AutoAdCloserService.currentStepLabel.collectAsStateWithLifecycle()
     val liveStatus by AutoAdCloserService.lastStatus.collectAsStateWithLifecycle()
+    val recentLogs by AutoAdCloserService.recentLogs.collectAsStateWithLifecycle()
     val tapPoints by AutoAdCloserService.tapPoints.collectAsStateWithLifecycle()
     val systemBubbleRunning by FloatingBubbleService.isRunning.collectAsStateWithLifecycle()
+    val screenCaptureActive by ScreenCaptureService.isCapturing.collectAsStateWithLifecycle()
+
+    val savedTemplates by TemplateStorage.templates.collectAsStateWithLifecycle()
+    val pendingCropBitmap by TemplateStorage.pendingCropBitmap.collectAsStateWithLifecycle()
 
     var accessibilityGranted by remember { mutableStateOf(isSystemAccessibilityEnabledForPackage(context)) }
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
@@ -91,7 +109,81 @@ private fun RewardedHomeApp() {
     var autoClickWatchAd by remember { mutableStateOf(TargetAppStore.loadAutoClickWatchAd(context)) }
     var autoWheelFreeLoop by remember { mutableStateOf(TargetAppStore.loadAutoWheelFreeLoop(context)) }
     var keepScreenOn by remember { mutableStateOf(TargetAppStore.loadKeepScreenOn(context)) }
+    var autoVisionX by remember { mutableStateOf(TargetAppStore.loadAutoVisionX(context)) }
     var searchQuery by remember { mutableStateOf("") }
+
+    // İzin gerektirmeyen Android Photo Picker (Galeriden ekran görüntüsü kırpmak için)
+    val galleryPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val bmp = withContext(Dispatchers.IO) { decodeBitmapFromUri(context, uri) }
+                if (bmp != null) {
+                    TemplateStorage.setPendingCropBitmap(bmp)
+                } else {
+                    snackbarHostState.showSnackbar("Görsel okunamadı, başka bir ekran görüntüsü deneyin.")
+                }
+            }
+        }
+    }
+
+    // Gerçek MediaProjection (Canlı Ekran Kaydı / Tarama) izin istemi
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            val svcIntent = Intent(context, ScreenCaptureService::class.java).apply {
+                action = ScreenCaptureService.ACTION_START
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ScreenCaptureService.EXTRA_DATA_INTENT, data)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(svcIntent)
+            } else {
+                context.startService(svcIntent)
+            }
+            scope.launch {
+                snackbarHostState.showSnackbar("Canlı ekran tarama başladı! Oyun ve reklamlarda X otomatik aranacak.")
+            }
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("Ekran kaydı izni verilmedi.")
+            }
+        }
+    }
+
+    val requestStartMediaProjection = {
+        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+        if (mgr != null) {
+            runCatching { mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent()) }
+        }
+        Unit
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        // İzin verilsin veya verilmesin MediaProjection akışını devam ettir
+        requestStartMediaProjection()
+    }
+
+    val toggleScreenCapture = {
+        if (screenCaptureActive) {
+            context.startService(Intent(context, ScreenCaptureService::class.java).apply {
+                action = ScreenCaptureService.ACTION_STOP
+            })
+            scope.launch { snackbarHostState.showSnackbar("Canlı ekran tarama durduruldu.") }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            requestStartMediaProjection()
+        }
+        Unit
+    }
 
     fun reloadPermissions() {
         accessibilityGranted = isSystemAccessibilityEnabledForPackage(context) || serviceRunning
@@ -107,24 +199,23 @@ private fun RewardedHomeApp() {
         }
     }
 
-    // Ayarlardan geri dönünce izinleri ve kaydedilmiş pinleri yenile
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         reloadPermissions()
         AutoAdCloserService.setTapPoints(TargetAppStore.loadTapPoints(context))
     }
 
-    // İlk açılışta tüm gerçek ayarları servise senkronize et
     LaunchedEffect(Unit) {
+        TemplateStorage.ensureLoaded(context)
         AutoAdCloserService.setSelectedPackages(selectedPackages)
         AutoAdCloserService.setAutoClickWatchAd(autoClickWatchAd)
         AutoAdCloserService.setAutoWheelFreeLoop(autoWheelFreeLoop)
         AutoAdCloserService.setKeepScreenOn(keepScreenOn)
+        AutoAdCloserService.setAutoVisionX(autoVisionX)
         AutoAdCloserService.setTapPoints(TargetAppStore.loadTapPoints(context))
         reloadPermissions()
         reloadApps()
     }
 
-    // Ekranı Hep Açık Tut bayrağını uygulama penceresine de uygula
     LaunchedEffect(keepScreenOn, activity) {
         if (keepScreenOn) {
             activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -200,7 +291,7 @@ private fun RewardedHomeApp() {
         } else if (hasOverlay) {
             if (startBubbleIfPermitted()) {
                 scope.launch {
-                    snackbarHostState.showSnackbar("Yüzen baloncuk açıldı · ekran açık tutuluyor.")
+                    snackbarHostState.showSnackbar("Baloncuk açıldı · Uzun basarak oyun/reklam kırpabilirsiniz.")
                 }
             }
         } else {
@@ -237,7 +328,6 @@ private fun RewardedHomeApp() {
             scope.launch {
                 snackbarHostState.showSnackbar(context.getString(R.string.calibration_hint_toast))
             }
-            // Seçili oyun varsa direkt üstünde aç ki kullanıcı pinleri butonların üstüne sürükleyebilsin
             selectedPackages.firstOrNull()?.let { launchRealApp(it) }
         }
         Unit
@@ -254,6 +344,7 @@ private fun RewardedHomeApp() {
             AutoAdCloserService.setAutoClickWatchAd(autoClickWatchAd)
             AutoAdCloserService.setAutoWheelFreeLoop(autoWheelFreeLoop)
             AutoAdCloserService.setKeepScreenOn(keepScreenOn)
+            AutoAdCloserService.setAutoVisionX(autoVisionX)
             AutoAdCloserService.setEngineEnabled(true)
 
             val bubbleOk = startBubbleIfPermitted()
@@ -263,7 +354,7 @@ private fun RewardedHomeApp() {
                 }
             } else if (!bubbleOk) {
                 scope.launch {
-                    snackbarHostState.showSnackbar("Ekranı açık tutmak ve baloncuk için Üstte Gösterme iznini verin.")
+                    snackbarHostState.showSnackbar("Ekranı açık tutmak için Üstte Gösterme iznini verin.")
                 }
             }
             launchRealApp(targetPkg)
@@ -303,6 +394,10 @@ private fun RewardedHomeApp() {
                     autoClickWatchAd = autoClickWatchAd,
                     autoWheelFreeLoop = autoWheelFreeLoop,
                     keepScreenOn = keepScreenOn,
+                    autoVisionX = autoVisionX,
+                    screenCaptureActive = screenCaptureActive,
+                    savedTemplates = savedTemplates,
+                    recentLogs = recentLogs,
                     tapPoints = tapPoints,
                     wheelTapCount = wheelTapCount,
                     freeTapCount = freeTapCount,
@@ -313,10 +408,9 @@ private fun RewardedHomeApp() {
                     selectedPackages = selectedPackages,
                     searchQuery = searchQuery,
                     isLoadingApps = isLoadingApps,
-                    onToggleEngine = { enabled ->
-                        AutoAdCloserService.setEngineEnabled(enabled)
-                    },
+                    onToggleEngine = { AutoAdCloserService.setEngineEnabled(it) },
                     onToggleBubble = toggleBubble,
+                    onToggleScreenCapture = toggleScreenCapture,
                     onLaunchTargetGame = launchTargetGameAndStart,
                     onToggleAutoClickWatchAd = { enabled ->
                         autoClickWatchAd = enabled
@@ -333,6 +427,34 @@ private fun RewardedHomeApp() {
                         TargetAppStore.saveKeepScreenOn(context, enabled)
                         AutoAdCloserService.setKeepScreenOn(enabled)
                     },
+                    onToggleAutoVisionX = { enabled ->
+                        autoVisionX = enabled
+                        TargetAppStore.saveAutoVisionX(context, enabled)
+                        AutoAdCloserService.setAutoVisionX(enabled)
+                    },
+                    onPickImageForCrop = {
+                        galleryPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onCaptureLiveForCrop = {
+                        if (!serviceRunning) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Canlı yakalama için Erişilebilirlik iznini açın veya Galeriden Kırp kullanın.")
+                            }
+                        } else {
+                            AutoAdCloserService.captureScreenAndOpenCrop { ok ->
+                                if (!ok) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Canlı ekran alınamadı (Android 11+ gerekir).")
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    onDeleteTemplate = { id ->
+                        TemplateStorage.deleteTemplate(context, id)
+                    },
                     onStartCalibration = startCalibration,
                     onResetTapPoints = {
                         val defaults = TargetAppStore.resetTapPoints(context)
@@ -345,11 +467,7 @@ private fun RewardedHomeApp() {
                     onOpenOverlaySettings = openOverlaySettings,
                     onSearchChange = { searchQuery = it },
                     onToggleAppSelection = { pkg ->
-                        val next = if (pkg in selectedPackages) {
-                            selectedPackages - pkg
-                        } else {
-                            selectedPackages + pkg
-                        }
+                        val next = if (pkg in selectedPackages) selectedPackages - pkg else selectedPackages + pkg
                         selectedPackages = next
                         TargetAppStore.saveSelectedPackages(context, next)
                         AutoAdCloserService.setSelectedPackages(next)
@@ -367,9 +485,34 @@ private fun RewardedHomeApp() {
             }
         }
 
-        // Üstte gösterme izni henüz verilmediğinde uygulama içi önizleme baloncuğu
+        // Tam ekran şablon kırpma editörü (canlı yakalama veya galeriden seçilen görsel)
+        val cropBmp = pendingCropBitmap
+        if (cropBmp != null) {
+            TemplateCropScreen(
+                sourceBitmap = cropBmp,
+                onSave = { kind, cropped, srcW, srcH ->
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) {
+                            TemplateStorage.saveCroppedTemplate(context, kind, cropped, srcW, srcH)
+                        }
+                        TemplateStorage.setPendingCropBitmap(null)
+                        if (saved != null) {
+                            AutoAdCloserService.pushLog("${kind.label} şablonu kaydedildi (${cropped.width}×${cropped.height})")
+                            snackbarHostState.showSnackbar("${kind.label} şablonu kaydedildi! Ekranda görünce oto tıklayacak.")
+                        } else {
+                            snackbarHostState.showSnackbar("Şablon kaydedilemedi.")
+                        }
+                    }
+                },
+                onCancel = {
+                    TemplateStorage.setPendingCropBitmap(null)
+                }
+            )
+        }
+
+        // Üstte gösterme izni verilmemişse uygulama içi önizleme baloncuğu
         MobizenPreviewBubble(
-            visible = showPreviewBubble && !systemBubbleRunning,
+            visible = showPreviewBubble && !systemBubbleRunning && cropBmp == null,
             engineEnabled = engineEnabled,
             onToggleEnabled = {
                 val next = !engineEnabled
@@ -386,6 +529,20 @@ private fun RewardedHomeApp() {
             }
         )
     }
+}
+
+private fun decodeBitmapFromUri(context: Context, uri: Uri): android.graphics.Bitmap? {
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.isMutableRequired = false
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } else {
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        }
+    }.getOrNull()
 }
 
 private fun isSystemAccessibilityEnabledForPackage(context: Context): Boolean {

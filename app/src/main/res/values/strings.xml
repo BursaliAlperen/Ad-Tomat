@@ -70,7 +70,7 @@
     <string name="opt_auto_watch_desc">Kapalıyken sadece açılan ödüllü reklamları otomatik geçer/kapatır.</string>
     <string name="btn_start_bubble">Baloncuğu Başlat</string>
     <string name="btn_stop_bubble">Baloncuğu Kapat</string>
-    <string name="home_bubble_hint">Baloncuğu sürükleyin · Kapatmak için alttaki X üzerine bırakın · Tek tık duraklatır</string>
+    <string name="home_bubble_hint">Sürükle · Alttaki X ile kapat · Tek tık duraklat · Uzun bas ekranı kırp</string>
     <string name="home_apps_title">Hedef Uygulamalar</string>
     <string name="home_apps_none_selected">En az bir oyun veya uygulama seçin</string>
     <string name="home_apps_search_hint">Uygulama veya paket ara (ör: Blobs)</string>
@@ -83,8 +83,10 @@
     <string name="keep_screen_on_desc">Baloncuk ve otomasyon çalışırken ekran kapanmaz veya kararmaz.</string>
     <string name="auto_wheel_free_title">Oto Çark → Ücretsiz Döngüsü</string>
     <string name="auto_wheel_free_desc">Oyun açılınca sağ üstteki çarka, ardından yeşil ÜCRETSİZ butonuna oto basar.</string>
+    <string name="auto_vision_x_title">Otomatik Görsel X Algılama</string>
+    <string name="auto_vision_x_desc">Erişilebilirlik düğümü olmasa bile ekran görüntüsü alıp 4 köşedeki X / × şeklini bulup tıklar.</string>
     <string name="tap_points_title">Hedef Konumlar (1 Çark / 2 Ücretsiz)</string>
-    <string name="tap_points_desc">Varsayılanlar gerçek Blobs ekranına göre ayarlıdır. Oyun üstünde sürükleyerek ince ayar yapabilirsiniz.</string>
+    <string name="tap_points_desc">Şablon kırpmadıysanız bu koordinatlar kullanılır. Oyun üstünde sürükleyerek ayarlayabilirsiniz.</string>
     <string name="btn_calibrate_points">Hedefleri Ayarla</string>
     <string name="btn_reset_points">Sıfırla</string>
     <string name="btn_launch_target_game">Seçili Oyunu Aç &amp; Başlat</string>
@@ -95,4 +97,21 @@
     <string name="calibration_hint_toast">1 Çark ve 2 Ücretsiz pinlerini butonların üstüne sürükleyip Kaydet\'e basın.</string>
     <string name="overlay_required_for_calibration">Pin ayarlamak için önce Üstte Gösterme iznini verin.</string>
     <string name="select_game_first_toast">Önce listeden en az bir oyun seçin (ör: Blobs).</string>
+
+    <!-- Vision Template Crop -->
+    <string name="vision_crop_title">Ekrandan Kırp (Çark / Ücretsiz / X)</string>
+    <string name="vision_crop_desc">Galeriden bir ekran görüntüsü seçin ya da oyunda baloncuğa uzun basıp kırpın. Ekranda görünce anında tıklar.</string>
+    <string name="btn_pick_gallery_crop">Galeriden Kırp</string>
+    <string name="btn_capture_live_crop">Canlı Yakala</string>
+    <string name="diag_log_title">Canlı Teşhis Günlüğü</string>
+    <string name="diag_log_empty">Henüz kayıt yok. Oyunu açınca burada hangi X/Çark algılandığı canlı görünür.</string>
+
+    <!-- MediaProjection Live Screen Scanner -->
+    <string name="screen_capture_title">Canlı Ekran Kaydı &amp; Tarama</string>
+    <string name="screen_capture_desc">Oyun ve reklamları saniyede 2.5 kez tarar; X / ← / Çark / ÜCRETSİZ çok daha hızlı algılanır.</string>
+    <string name="btn_start_screen_capture">Taramayı Başlat</string>
+    <string name="btn_stop_screen_capture">Taramayı Durdur</string>
+    <string name="btn_start_engine">Başlat</string>
+    <string name="btn_stop_engine">Durdur</string>
+    <string name="tmpl_builtin_badge">Hazır</string>
 </resources>

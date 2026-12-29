@@ -309,10 +309,10 @@ class RewardedAdSessionController(
         val cornerIconCandidates = mutableListOf<UiNode>()
         val safeW = screenWidth.coerceAtLeast(320)
         val safeH = screenHeight.coerceAtLeast(320)
-        val cornerEdgeX = (safeW * 0.22f).toInt().coerceAtLeast(140)
-        val cornerEdgeY = (safeH * 0.24f).toInt().coerceAtLeast(140)
-        val maxIconPx = (minOf(safeW, safeH) * 0.16f).toInt().coerceIn(110, 210)
-        val minIconPx = 18
+        val cornerEdgeX = (safeW * 0.25f).toInt().coerceAtLeast(160)
+        val cornerEdgeY = (safeH * 0.26f).toInt().coerceAtLeast(160)
+        val maxIconPx = (minOf(safeW, safeH) * 0.18f).toInt().coerceIn(120, 260)
+        val minIconPx = 16
 
         fun isInCornerZone(node: UiNode): Boolean {
             val cx = (node.bounds.left + node.bounds.right) / 2
@@ -427,14 +427,14 @@ class RewardedAdSessionController(
         fun walk(node: UiNode, parentClickable: Boolean) {
             val label = listOfNotNull(node.text, node.contentDescription).joinToString(" ").trim()
             val excluded = AdTextPatterns.isLikelyExcludedNonClose(label, node.id)
-            val hasBounds = node.bounds.width in 16..240 && node.bounds.height in 16..240
+            val hasBounds = node.bounds.width in 16..280 && node.bounds.height in 16..280
             if (!excluded && hasBounds) {
-                if (isExactClose(label, node.id) && (node.isClickable || parentClickable || node.className in setOf("ImageView", "ImageButton", "Button"))) {
+                if (isExactClose(label, node.id) && (node.isClickable || parentClickable || node.className in setOf("ImageView", "ImageButton", "Button", "TextView", "View"))) {
                     exact += node
                 } else if (node.isClickable &&
-                    node.className in setOf("ImageView", "ImageButton", "Button") &&
-                    (node.bounds.left + node.bounds.right) / 2 >= dLeft + (dWidth * 0.72f).toInt() &&
-                    (node.bounds.top + node.bounds.bottom) / 2 <= dTop + (dHeight * 0.25f).toInt()
+                    node.className in setOf("ImageView", "ImageButton", "Button", "View") &&
+                    (node.bounds.left + node.bounds.right) / 2 >= dLeft + (dWidth * 0.62f).toInt() &&
+                    (node.bounds.top + node.bounds.bottom) / 2 <= dTop + (dHeight * 0.38f).toInt()
                 ) {
                     topRightFallback += node
                 }

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.MainActivity
 import com.example.detector.AntiLoopGuard
 import com.example.detector.ContextProfileManager
 import com.example.detector.NodeRect
@@ -18,10 +19,11 @@ import com.example.detector.UserIntentDetector
 import com.example.rewarded.AdTextPatterns
 import com.example.rewarded.RewardButtonDecision
 import com.example.rewarded.RewardButtonDetector
-import com.example.rewarded.RewardVerificationHelper
 import com.example.rewarded.RewardedAdNetworkDetector
 import com.example.rewarded.RewardedAdSessionController
 import com.example.rewarded.RewardedSessionState
+import com.example.vision.TemplateKind
+import com.example.vision.TemplateStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +35,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
 
 enum class AutoLoopStep(val label: String) {
     CLICK_WHEEL("Çark bekleniyor"),
@@ -43,12 +50,13 @@ enum class AutoLoopStep(val label: String) {
 }
 
 /**
- * GERÇEK AccessibilityService oto-tıklayıcı:
- * 1) Seçili oyun (ör: Blobs) açılınca sağ üstteki Çark'a otomatik basar.
- * 2) Ardından yeşil ÜCRETSİZ butonuna (düğüm veya gerçek koordinat jesti ile) basar.
- * 3) Ödüllü reklamda X / × / ✕ / ← / Close / Skip çıktığı AN otomatik tıklar.
- * 4) Google Play Store veya tarayıcıya atarsa X kapatır / Geri basar / seçili oyuna geri yollar.
- * 5) Keep-screen-on açıkken CPU uyanıklığını (PARTIAL_WAKE_LOCK) korur.
+ * GERÇEK AccessibilityService + Görsel Şablon + Otomatik Köşe-X motoru:
+ * 1) Play Store / Tarayıcı açıldığında: Düğüm X → Kırpılmış X → Oto Köşe X → Geri → Oyuna Dön.
+ * 2) Ödüllü reklam açıkken (AdMob, AppLovin, Unity, WebView):
+ *    - Önce geri sayım rozetini/metnini bekler.
+ *    - Düğüm X/←/Skip bulamazsa takeScreenshot() ile kırpılmış X şablonları ve otomatik X dedektörü tarar!
+ * 3) Oyun içinde (Blobs): Kırpılmış Çark/Ücretsiz şablonu varsa ekranda görünce tıklar; yoksa kalibre noktalara basar.
+ * 4) Canlı teşhis günlüğüyle (recentLogs) her adımı şeffaf gösterir.
  */
 class AutoAdCloserService : AccessibilityService() {
 
@@ -61,59 +69,47 @@ class AutoAdCloserService : AccessibilityService() {
     private lateinit var profileManager: ContextProfileManager
     private lateinit var rewardButtonDetector: RewardButtonDetector
     private lateinit var rewardNetworkDetector: RewardedAdNetworkDetector
-    private lateinit var rewardVerifier: RewardVerificationHelper
     private lateinit var rewardController: RewardedAdSessionController
 
     private var launcherPackages: Set<String> = emptySet()
 
-    @Volatile
-    private var lastActiveTargetPackage: String? = null
-    @Volatile
-    private var lastTargetSeenAtMs: Long = 0L
-    @Volatile
-    private var lastLauncherSeenAtMs: Long = 0L
-    @Volatile
-    private var adSessionStartedAtMs: Long = 0L
-    @Volatile
-    private var lastClickTime: Long = 0L
-    @Volatile
-    private var lastActionAtMs: Long = 0L
-    @Volatile
-    private var lastWindowKey: String? = null
-    @Volatile
-    private var popupDismissAttempts: Int = 0
-    @Volatile
-    private var backFallbackCount: Int = 0
-    @Volatile
-    private var isProcessingTick: Boolean = false
+    @Volatile private var lastActiveTargetPackage: String? = null
+    @Volatile private var lastTargetSeenAtMs: Long = 0L
+    @Volatile private var lastLauncherSeenAtMs: Long = 0L
+    @Volatile private var adSessionStartedAtMs: Long = 0L
+    @Volatile private var lastClickTime: Long = 0L
+    @Volatile private var lastActionAtMs: Long = 0L
+    @Volatile private var lastWindowKey: String? = null
+    @Volatile private var popupDismissAttempts: Int = 0
+    @Volatile private var closeNodeRepeatCount: Int = 0
+    @Volatile private var backFallbackCount: Int = 0
+    @Volatile private var isProcessingTick: Boolean = false
 
-    // Çark -> Ücretsiz otomatik döngü durumu
-    @Volatile
-    private var loopStep: AutoLoopStep = AutoLoopStep.CLICK_WHEEL
-    @Volatile
-    private var nextLoopActionAtMs: Long = 0L
-    @Volatile
-    private var freeRetriesWithoutAd: Int = 0
+    @Volatile private var loopStep: AutoLoopStep = AutoLoopStep.CLICK_WHEEL
+    @Volatile private var nextLoopActionAtMs: Long = 0L
+    @Volatile private var freeRetriesWithoutAd: Int = 0
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instanceRef = WeakReference(this)
+
         intentDetector = UserIntentDetector()
         antiLoopGuard = AntiLoopGuard()
         profileManager = ContextProfileManager()
         rewardButtonDetector = RewardButtonDetector()
         rewardNetworkDetector = RewardedAdNetworkDetector()
-        rewardVerifier = RewardVerificationHelper()
         rewardController = RewardedAdSessionController()
 
         launcherPackages = resolveHomeLauncherPackages()
+        TemplateStorage.ensureLoaded(applicationContext)
         _selectedPackages.value = TargetAppStore.loadSelectedPackages(applicationContext)
         _autoClickWatchAd.value = TargetAppStore.loadAutoClickWatchAd(applicationContext)
         _autoWheelFreeLoop.value = TargetAppStore.loadAutoWheelFreeLoop(applicationContext)
         _keepScreenOn.value = TargetAppStore.loadKeepScreenOn(applicationContext)
+        _autoVisionX.value = TargetAppStore.loadAutoVisionX(applicationContext)
         _tapPoints.value = TargetAppStore.loadTapPoints(applicationContext)
         _skippedCount.value = TargetAppStore.loadSkippedCount(applicationContext)
 
-        // Servis oyun açıkken bağlandıysa hedefi hemen yakala
         runCatching {
             val activePkg = rootInActiveWindow?.packageName?.toString()
             if (activePkg != null && activePkg in _selectedPackages.value) {
@@ -125,6 +121,13 @@ class AutoAdCloserService : AccessibilityService() {
 
         _isRunning.value = true
         updateWakeLock()
+        pushLog(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                "Servis bağlandı · Görsel X + Şablon aktif (Android ${Build.VERSION.RELEASE})"
+            } else {
+                "Servis bağlandı · Düğüm modu (Android <11 screenshot desteklemez)"
+            }
+        )
         updateReadyStatus()
         startActiveWatcher()
     }
@@ -138,8 +141,7 @@ class AutoAdCloserService : AccessibilityService() {
 
                 if (!_engineEnabled.value || _isCalibrating.value) continue
                 val selected = _selectedPackages.value
-                if (selected.isEmpty()) continue
-                if (isProcessingTick) continue
+                if (selected.isEmpty() || isProcessingTick) continue
 
                 val hasActiveContext = adSessionStartedAtMs > 0L ||
                     (lastActiveTargetPackage != null &&
@@ -171,12 +173,9 @@ class AutoAdCloserService : AccessibilityService() {
             return
         }
 
-        // Kullanıcı bilerek Ana Ekran / Launcher'a gittiyse oturumu durdur
         if (pkg in launcherPackages && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             lastLauncherSeenAtMs = now
-            adSessionStartedAtMs = 0L
-            popupDismissAttempts = 0
-            backFallbackCount = 0
+            clearAdSession()
             loopStep = AutoLoopStep.CLICK_WHEEL
             _currentStepLabel.value = "Ana ekranda bekliyor"
             return
@@ -187,30 +186,19 @@ class AutoAdCloserService : AccessibilityService() {
         }
 
         val selected = _selectedPackages.value
-        if (selected.isEmpty()) {
-            _lastStatus.value = "Önce Home ekranından en az bir oyun seçin."
-            return
-        }
+        if (selected.isEmpty()) return
 
         val isKnownAdClass = isAdActivityOrClass(pkg, className)
         if (pkg in selected && !isKnownAdClass) {
-            val freshReturn = adSessionStartedAtMs > 0L || popupDismissAttempts > 0
-            val newlyEntered = lastActiveTargetPackage != pkg || (now - lastTargetSeenAtMs) > 15_000L
+            val newlyEntered = lastActiveTargetPackage != pkg || (now - lastTargetSeenAtMs) > 20_000L
             lastActiveTargetPackage = pkg
             lastTargetSeenAtMs = now
 
-            if (freshReturn) {
-                adSessionStartedAtMs = 0L
-                popupDismissAttempts = 0
-                backFallbackCount = 0
-                freeRetriesWithoutAd = 0
-                // Ödülden dönüldü: çark animasyonu için kısa bekle, sonra tekrar ÜCRETSİZ'e bas
-                loopStep = AutoLoopStep.COOLDOWN_AFTER_AD
-                nextLoopActionAtMs = now + POST_AD_COOLDOWN_MS
-                _currentStepLabel.value = AutoLoopStep.COOLDOWN_AFTER_AD.label
-                _lastStatus.value = "Oyuna dönüldü: ${pkg.substringAfterLast('.')} · ${POST_AD_COOLDOWN_MS / 1000} sn sonra tekrar"
-            } else if (newlyEntered) {
+            // KRİTİK DÜZELTME: TYPE_WINDOW_CONTENT_CHANGED sırasında adSessionStartedAtMs'i SIFIRLAMA!
+            // Aksi halde oyun içi reklam WebView'i açıkken oturum sürekli sıfırlanıp reklam üstüne tıklıyordu.
+            if (newlyEntered && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && adSessionStartedAtMs == 0L) {
                 resetLoopToStart(delayMs = INITIAL_ENTER_DELAY_MS)
+                pushLog("Oyun açıldı: ${pkg.substringAfterLast('.')}")
             }
             return
         }
@@ -231,7 +219,7 @@ class AutoAdCloserService : AccessibilityService() {
         }
     }
 
-    private fun inspectInteractiveWindows(selected: Set<String>) {
+    private suspend fun inspectInteractiveWindows(selected: Set<String>) {
         val now = System.currentTimeMillis()
         val windowList = runCatching { windows.orEmpty() }.getOrDefault(emptyList())
 
@@ -269,7 +257,13 @@ class AutoAdCloserService : AccessibilityService() {
             }
         }
 
-        if (roots.isEmpty()) return
+        if (roots.isEmpty()) {
+            // Erişilebilirlik ağacı tamamen boşsa (ör: oyun içi Unity/WebView reklam!) görsel taramayla X ara
+            if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
+                tryVisionCloseAndTap("Boş ağaç")
+            }
+            return
+        }
 
         val hasSelectedBehind = roots.any { (pkg, _, _) -> pkg in selected }
         val hasGoogleAdBehind = roots.any { (_, _, node) -> rewardNetworkDetector.hasBannerFooter(node) }
@@ -289,61 +283,56 @@ class AutoAdCloserService : AccessibilityService() {
         val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(320)
         val targetToReturn = lastActiveTargetPackage ?: selected.firstOrNull()
 
-        // 1) EN YÜKSEK ÖNCELİK: Google Play Store / Tarayıcı yönlendirmesini ANINDA kapat ve oyuna dön!
+        // 1) Play Store / Chrome yönlendirmesini ANINDA kapat ve oyuna dön
         val redirectWindow = roots.firstOrNull { (pkg, _, _) -> isRedirectPopupPackage(pkg) }
         if (redirectWindow != null && (hasGoogleAdBehind || hasSelectedBehind || adSessionStartedAtMs > 0L || (now - lastTargetSeenAtMs) < 90_000L)) {
             loopStep = AutoLoopStep.WATCHING_AD
             _currentStepLabel.value = "Play Store kapatılıyor"
-            handleRedirectPopup(
-                pkg = redirectWindow.first,
-                windowClass = redirectWindow.second,
-                node = redirectWindow.third,
-                targetPkg = targetToReturn
-            )
+            handleRedirectPopup(redirectWindow.first, redirectWindow.second, redirectWindow.third, targetToReturn)
             return
         }
 
-        // 2) ÖNCELİK: Ödüllü reklam açık (AdActivity / SDK / tam ekran Google reklamları overlay)
+        // 2) Bilinen reklam penceresi veya tam ekran Google reklam overlay'i
         val adWindow = roots.firstOrNull { (pkg, cls, node) ->
-            isAdActivityOrClass(pkg, cls) ||
-                rewardNetworkDetector.isFullscreenAdOverlay(node, screenW, screenH)
+            isAdActivityOrClass(pkg, cls) || rewardNetworkDetector.isFullscreenAdOverlay(node, screenW, screenH)
         }
         if (adWindow != null) {
             loopStep = AutoLoopStep.WATCHING_AD
             _currentStepLabel.value = AutoLoopStep.WATCHING_AD.label
-            handleRewardedAdWindow(
-                pkg = adWindow.first,
-                windowClass = adWindow.second,
-                node = adWindow.third,
-                screenW = screenW,
-                screenH = screenH,
-                targetPkg = targetToReturn
-            )
+            handleRewardedAdWindow(adWindow.first, adWindow.second, adWindow.third, screenW, screenH, targetToReturn)
             return
         }
 
-        // Reklam kapandıysa ve seçili oyuna geri döndüysek döngüyü hazırla
+        // 3) Oyun penceresi (ama oyun içi WebView reklam açık olabilir!)
         val gameWindow = roots.firstOrNull { it.first in selected } ?: return
+
+        // Reklam yeni başladıysa veya kapatma şablonu / Oto-X açıksa önce reklam X'i var mı bak
         if (adSessionStartedAtMs > 0L) {
-            adSessionStartedAtMs = 0L
-            popupDismissAttempts = 0
-            backFallbackCount = 0
-            freeRetriesWithoutAd = 0
-            loopStep = AutoLoopStep.COOLDOWN_AFTER_AD
-            nextLoopActionAtMs = now + POST_AD_COOLDOWN_MS
-            _currentStepLabel.value = AutoLoopStep.COOLDOWN_AFTER_AD.label
+            val closedInGameAd = tryVisionCloseAndTap("Oyun içi X")
+            if (closedInGameAd) return
+            // 1.5 sn geçtiyse ve artık reklam penceresi yoksa oyuna döndük demektir
+            if ((now - lastActionAtMs) > 1_800L && (now - adSessionStartedAtMs) > 2_500L) {
+                clearAdSession()
+                loopStep = AutoLoopStep.COOLDOWN_AFTER_AD
+                nextLoopActionAtMs = now + POST_AD_COOLDOWN_MS
+                _currentStepLabel.value = AutoLoopStep.COOLDOWN_AFTER_AD.label
+                pushLog("Oyuna dönüldü, ${POST_AD_COOLDOWN_MS / 1000} sn bekleme")
+            }
             return
         }
 
-        // 3) Oyun içindeyken GERÇEK Çark → Ücretsiz oto-tıklama döngüsü!
+        // 4) Oyun içindeyken GERÇEK Çark → Ücretsiz döngüsü
         if (_autoWheelFreeLoop.value) {
             runGameAutoLoopTick(gameWindow.first, gameWindow.second, gameWindow.third, screenW, screenH, now)
         } else if (_autoClickWatchAd.value) {
-            tryClickWatchAdNode(gameWindow.first, gameWindow.second, gameWindow.third, selected)
+            val clicked = tryClickWatchAdNode(gameWindow.first, gameWindow.second, gameWindow.third, selected)
+            if (!clicked && (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())) {
+                tryVisionCloseAndTap("X tarama")
+            }
         }
     }
 
-    private fun runGameAutoLoopTick(
+    private suspend fun runGameAutoLoopTick(
         pkg: String,
         windowClass: String,
         root: UiNode,
@@ -354,31 +343,96 @@ class AutoAdCloserService : AccessibilityService() {
         if (now < nextLoopActionAtMs) return
         val pts = _tapPoints.value.clamped()
 
+        // WAIT_AD_START aşamasında körlemesine Çark/Ücretsiz'e tekrar basmadan önce ekranda reklam X'i var mı kontrol et!
+        if (loopStep == AutoLoopStep.WAIT_AD_START) {
+            if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
+                val hitX = tryVisionCloseAndTap("Reklam başlangıç X")
+                if (hitX) {
+                    adSessionStartedAtMs = now
+                    return
+                }
+            }
+            freeRetriesWithoutAd++
+            if (freeRetriesWithoutAd >= 2) {
+                freeRetriesWithoutAd = 0
+                loopStep = AutoLoopStep.CLICK_WHEEL
+                _currentStepLabel.value = AutoLoopStep.CLICK_WHEEL.label
+            } else {
+                loopStep = AutoLoopStep.CLICK_FREE
+                _currentStepLabel.value = AutoLoopStep.CLICK_FREE.label
+            }
+            nextLoopActionAtMs = now + 600L
+            return
+        }
+
         when (loopStep) {
             AutoLoopStep.CLICK_WHEEL -> {
-                val tx = screenW * pts.wheelXRatio
-                val ty = screenH * pts.wheelYRatio
-                val tapped = dispatchHumanTap(tx, ty)
+                val wheelTemplates = TemplateStorage.templatesOf(TemplateKind.WHEEL)
+                val tapped = if (wheelTemplates.isNotEmpty()) {
+                    val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
+                    val match = frame?.let { (bmp, rw, rh) ->
+                        VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.70f, realScreenW = rw, realScreenH = rh).also {
+                            bmp.recycle()
+                        }
+                    }
+                    if (match != null) {
+                        val ok = dispatchHumanTap(match.tapX, match.tapY)
+                        if (ok) pushLog("Çark şablonu %${(match.score * 100).roundToInt()} → (${match.tapX.toInt()}, ${match.tapY.toInt()})")
+                        ok
+                    } else {
+                        // Şablon o anda ekranda değilse koordinata düş (ör: çark biraz dönüyorsa veya parlama varsa)
+                        val tx = screenW * pts.wheelXRatio
+                        val ty = screenH * pts.wheelYRatio
+                        dispatchHumanTap(tx, ty).also { ok ->
+                            if (ok) pushLog("Çark yedek konum → (${tx.toInt()}, ${ty.toInt()})")
+                        }
+                    }
+                } else {
+                    val tx = screenW * pts.wheelXRatio
+                    val ty = screenH * pts.wheelYRatio
+                    dispatchHumanTap(tx, ty).also { ok ->
+                        if (ok) pushLog("Çark koordinat → (${tx.toInt()}, ${ty.toInt()})")
+                    }
+                }
+
                 if (tapped) {
                     _wheelTapCount.value = _wheelTapCount.value + 1
                     _currentStepLabel.value = "Çark tıklandı → Ücretsiz"
-                    _lastStatus.value = "1) Çark tıklandı (${tx.toInt()}, ${ty.toInt()})"
+                    _lastStatus.value = "1) Çark tıklandı"
                     loopStep = AutoLoopStep.CLICK_FREE
                     nextLoopActionAtMs = now + AFTER_WHEEL_DELAY_MS
                 }
             }
 
             AutoLoopStep.CLICK_FREE -> {
-                // Önce gerçek erişilebilirlik düğümü ("ÜCRETSİZ" / "Reklam İzle") varsa onu tıkla
                 val clickedNode = tryClickWatchAdNode(pkg, windowClass, root, setOf(pkg))
-                val tapped = if (clickedNode) {
-                    true
-                } else {
-                    val tx = screenW * pts.freeXRatio
-                    val ty = screenH * pts.freeYRatio
-                    dispatchHumanTap(tx, ty).also { ok ->
-                        if (ok) {
-                            _lastStatus.value = "2) Ücretsiz tıklandı (${tx.toInt()}, ${ty.toInt()})"
+                val freeTemplates = TemplateStorage.templatesOf(TemplateKind.FREE)
+
+                val tapped = when {
+                    clickedNode -> true
+                    freeTemplates.isNotEmpty() -> {
+                        val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
+                        val match = frame?.let { (bmp, rw, rh) ->
+                            VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.70f, realScreenW = rw, realScreenH = rh).also {
+                                bmp.recycle()
+                            }
+                        }
+                        if (match != null) {
+                            val ok = dispatchHumanTap(match.tapX, match.tapY)
+                            if (ok) pushLog("Ücretsiz şablonu %${(match.score * 100).roundToInt()} → (${match.tapX.toInt()}, ${match.tapY.toInt()})")
+                            ok
+                        } else {
+                            // Şablon bulunamadıysa önce Çark'a dön
+                            loopStep = AutoLoopStep.CLICK_WHEEL
+                            nextLoopActionAtMs = now + 900L
+                            false
+                        }
+                    }
+                    else -> {
+                        val tx = screenW * pts.freeXRatio
+                        val ty = screenH * pts.freeYRatio
+                        dispatchHumanTap(tx, ty).also { ok ->
+                            if (ok) pushLog("Ücretsiz koordinat → (${tx.toInt()}, ${ty.toInt()})")
                         }
                     }
                 }
@@ -390,30 +444,173 @@ class AutoAdCloserService : AccessibilityService() {
                 }
             }
 
-            AutoLoopStep.WAIT_AD_START -> {
-                // Reklam 5 sn içinde açılmadıysa: önce tekrar ÜCRETSİZ dene, 2. denemede Çark'a dön
-                freeRetriesWithoutAd++
-                if (freeRetriesWithoutAd >= 2) {
-                    freeRetriesWithoutAd = 0
-                    loopStep = AutoLoopStep.CLICK_WHEEL
-                    _currentStepLabel.value = AutoLoopStep.CLICK_WHEEL.label
-                } else {
-                    loopStep = AutoLoopStep.CLICK_FREE
-                    _currentStepLabel.value = AutoLoopStep.CLICK_FREE.label
-                }
-                nextLoopActionAtMs = now + 600L
-            }
-
             AutoLoopStep.COOLDOWN_AFTER_AD -> {
                 loopStep = AutoLoopStep.CLICK_FREE
-                nextLoopActionAtMs = now + 300L
+                nextLoopActionAtMs = now + 350L
             }
 
             AutoLoopStep.WATCHING_AD -> {
                 loopStep = AutoLoopStep.CLICK_FREE
                 nextLoopActionAtMs = now + 800L
             }
+
+            AutoLoopStep.WAIT_AD_START -> Unit
         }
+    }
+
+    private suspend fun handleRedirectPopup(
+        pkg: String,
+        windowClass: String,
+        node: UiNode,
+        targetPkg: String?
+    ) {
+        val now = System.currentTimeMillis()
+        if (now - lastActionAtMs < REDIRECT_COOLDOWN_MS) return
+        val windowKey = "$pkg::$windowClass"
+
+        // 1) Erişilebilirlik düğümü X
+        val closeX = rewardController.findPopupCloseNode(node, node.bounds)
+        if (closeX != null) {
+            val clicked = clickNodeReliably(closeX, pkg, windowKey, forceGesture = popupDismissAttempts >= 1)
+            if (clicked) {
+                popupDismissAttempts++
+                lastActionAtMs = now
+                recordSkippedSuccess("Play Store X")
+                pushLog("Play Store X tıklandı (${closeX.id.substringAfterLast('/')})")
+                return
+            }
+        }
+
+        // 2) Gerçek ekran görüntüsü → Kırpılmış X veya Oto-X
+        if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
+            val visionHit = tryVisionCloseAndTap("Play Store görsel")
+            if (visionHit) {
+                popupDismissAttempts++
+                lastActionAtMs = now
+                return
+            }
+        }
+
+        // 3) Geri tuşu
+        if (popupDismissAttempts < 2) {
+            popupDismissAttempts++
+            lastActionAtMs = now
+            val backed = runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
+            if (backed) {
+                pushLog("Play Store → GLOBAL_ACTION_BACK")
+                _lastStatus.value = "Play Store kapatılıyor (Geri)…"
+                return
+            }
+        }
+
+        // 4) Doğrudan hedef oyuna geri dön
+        if (targetPkg != null) {
+            lastActionAtMs = now
+            popupDismissAttempts = 0
+            bringTargetAppToFront(targetPkg)
+        }
+    }
+
+    private suspend fun handleRewardedAdWindow(
+        pkg: String,
+        windowClass: String,
+        node: UiNode,
+        screenW: Int,
+        screenH: Int,
+        targetPkg: String?
+    ) {
+        val now = System.currentTimeMillis()
+        if (adSessionStartedAtMs == 0L) {
+            adSessionStartedAtMs = now
+            backFallbackCount = 0
+            popupDismissAttempts = 0
+            closeNodeRepeatCount = 0
+            freeRetriesWithoutAd = 0
+            pushLog("Reklam algılandı: ${pkg.substringAfterLast('.')}")
+        }
+        val windowKey = "$pkg::$windowClass"
+        if (now - lastActionAtMs < ACTION_COOLDOWN_MS) return
+
+        // Geri sayım varsa ödül kaybını önlemek için bekle
+        val textCountdown = findCountdownSeconds(node)
+        val badgeCountdown = rewardController.findStandaloneCornerCountdown(node, screenW, screenH)
+        val activeCountdown = textCountdown ?: badgeCountdown
+        if (activeCountdown != null && activeCountdown > 0) {
+            rewardController.transition(
+                RewardedSessionState.WAIT_FOR_CLOSE_OR_SKIP,
+                "Geri sayım bekleniyor: $activeCountdown sn",
+                countdownSec = activeCountdown
+            )
+            _currentStepLabel.value = "Geri sayım: $activeCountdown sn"
+            _lastStatus.value = "Geri sayım: $activeCountdown sn (ödül korunuyor)"
+            return
+        }
+
+        // 1) Erişilebilirlik düğümünden X / ← / Close / Skip
+        val closeNode = rewardController.findPrioritizedCloseOrSkipNode(
+            root = node,
+            screenWidth = screenW,
+            screenHeight = screenH,
+            allowCornerIconFallback = true
+        )
+        if (closeNode != null) {
+            val label = closeNode.text ?: closeNode.contentDescription ?: closeNode.id.substringAfterLast('/')
+            val forceGesture = closeNodeRepeatCount >= 1
+            val clicked = clickNodeReliably(closeNode, pkg, windowKey, forceGesture = forceGesture)
+            if (clicked) {
+                closeNodeRepeatCount++
+                lastActionAtMs = now
+                recordSkippedSuccess(label.ifBlank { "X / ←" })
+                pushLog("${if (forceGesture) "Jest X" else "Düğüm X"}: $label")
+                return
+            }
+        }
+
+        // 2) Düğüm yoksa / çalışmadıysa: GERÇEK takeScreenshot() → Kırpılmış X → Oto-X Köşe Dedektörü!
+        if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
+            val visionHit = tryVisionCloseAndTap("Reklam görsel")
+            if (visionHit) {
+                lastActionAtMs = now
+                return
+            }
+        }
+
+        val elapsedAdMs = now - adSessionStartedAtMs
+        if (elapsedAdMs in 4_000L..120_000L && backFallbackCount < 2) {
+            backFallbackCount++
+            lastActionAtMs = now
+            val backed = runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
+            if (backed) {
+                recordSkippedSuccess("Geri")
+                pushLog("X bulunamadı → GLOBAL_ACTION_BACK ($backFallbackCount/2)")
+                return
+            }
+        }
+
+        if (elapsedAdMs >= 8_000L && targetPkg != null && pkg != targetPkg && isRedirectPopupPackage(pkg)) {
+            lastActionAtMs = now
+            bringTargetAppToFront(targetPkg)
+        }
+    }
+
+    private suspend fun tryVisionCloseAndTap(contextLabel: String): Boolean {
+        val now = System.currentTimeMillis()
+        val minCooldown = if (ScreenCaptureService.isCapturing.value) 550L else VISION_ACTION_COOLDOWN_MS
+        if (now - lastActionAtMs < minCooldown) return false
+        val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor) ?: return false
+        val (bmp, rw, rh) = frame
+        val match = VisionCloseHelper.findCloseMatch(bmp, allowAutoX = _autoVisionX.value, realScreenW = rw, realScreenH = rh)
+        bmp.recycle()
+        if (match != null) {
+            val tapped = dispatchHumanTap(match.tapX, match.tapY)
+            if (tapped) {
+                lastActionAtMs = now
+                recordSkippedSuccess("${match.label} %${(match.score * 100).roundToInt()}")
+                pushLog("$contextLabel → ${match.label} %${(match.score * 100).roundToInt()} (${match.tapX.toInt()}, ${match.tapY.toInt()})")
+                return true
+            }
+        }
+        return false
     }
 
     private fun tryClickWatchAdNode(
@@ -435,152 +632,53 @@ class AutoAdCloserService : AccessibilityService() {
         )
         if (match != null && match.decision == RewardButtonDecision.AUTO_CLICK) {
             val windowKey = "$pkg::$windowClass"
-            if (clickNodeReliably(match.node, pkg, windowKey)) {
+            if (clickNodeReliably(match.node, pkg, windowKey, forceGesture = false)) {
                 rewardButtonDetector.recordClicked(match.node.id)
-                _lastStatus.value = "Ödüllü buton tıklandı: ${match.matchedLabel}"
+                pushLog("Düğüm tıklandı: ${match.matchedLabel}")
                 return true
             }
         }
         return false
     }
 
-    private fun handleRedirectPopup(
-        pkg: String,
-        windowClass: String,
-        node: UiNode,
-        targetPkg: String?
-    ) {
+    private fun clickNodeReliably(
+        target: UiNode,
+        targetPkg: String,
+        windowKey: String,
+        forceGesture: Boolean
+    ): Boolean {
         val now = System.currentTimeMillis()
-        if (now - lastActionAtMs < REDIRECT_COOLDOWN_MS) return
-        val windowKey = "$pkg::$windowClass"
-
-        val closeX = rewardController.findPopupCloseNode(node, node.bounds)
-        if (closeX != null) {
-            _lastStatus.value = "Play Store X kapatılıyor…"
-            val clicked = clickNodeReliably(closeX, pkg, windowKey)
-            if (clicked) {
-                popupDismissAttempts++
-                lastActionAtMs = now
-                recordSkippedSuccess("Play Store X")
-                return
-            }
-        }
-
-        if (popupDismissAttempts < 1) {
-            popupDismissAttempts++
-            lastActionAtMs = now
-            val backed = runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
-            if (backed) {
-                _lastStatus.value = "Play Store kapatılıyor (Geri)…"
-                return
-            }
-        }
-
-        if (targetPkg != null) {
-            lastActionAtMs = now
-            popupDismissAttempts = 0
-            bringTargetAppToFront(targetPkg)
-        }
-    }
-
-    private fun handleRewardedAdWindow(
-        pkg: String,
-        windowClass: String,
-        node: UiNode,
-        screenW: Int,
-        screenH: Int,
-        targetPkg: String?
-    ) {
-        val now = System.currentTimeMillis()
-        if (adSessionStartedAtMs == 0L) {
-            adSessionStartedAtMs = now
-            backFallbackCount = 0
-            popupDismissAttempts = 0
-            freeRetriesWithoutAd = 0
-        }
-        val windowKey = "$pkg::$windowClass"
-        if (now - lastActionAtMs < ACTION_COOLDOWN_MS) return
-
-        val textCountdown = findCountdownSeconds(node)
-        val badgeCountdown = rewardController.findStandaloneCornerCountdown(node, screenW, screenH)
-        val activeCountdown = textCountdown ?: badgeCountdown
-        if (activeCountdown != null && activeCountdown > 0) {
-            rewardController.transition(
-                RewardedSessionState.WAIT_FOR_CLOSE_OR_SKIP,
-                "Geri sayım bekleniyor: $activeCountdown sn",
-                countdownSec = activeCountdown
-            )
-            _currentStepLabel.value = "Geri sayım: $activeCountdown sn"
-            _lastStatus.value = "Geri sayım: $activeCountdown sn (ödül korunuyor)"
-            return
-        }
-
-        val elapsedAdMs = now - adSessionStartedAtMs
-
-        val closeNode = rewardController.findPrioritizedCloseOrSkipNode(
-            root = node,
-            screenWidth = screenW,
-            screenHeight = screenH,
-            allowCornerIconFallback = true
-        )
-        if (closeNode != null) {
-            val label = closeNode.text ?: closeNode.contentDescription ?: closeNode.id.substringAfterLast('/')
-            val clicked = clickNodeReliably(closeNode, pkg, windowKey)
-            if (clicked) {
-                lastActionAtMs = now
-                recordSkippedSuccess(label.ifBlank { "X / ←" })
-            }
-            return
-        }
-
-        if (elapsedAdMs in 2_800L..120_000L && backFallbackCount < 2) {
-            backFallbackCount++
-            lastActionAtMs = now
-            val backed = runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
-            if (backed) {
-                recordSkippedSuccess("Geri")
-                return
-            }
-        }
-
-        if (elapsedAdMs >= 7_000L && targetPkg != null && pkg != targetPkg && isRedirectPopupPackage(pkg)) {
-            lastActionAtMs = now
-            bringTargetAppToFront(targetPkg)
-        }
-    }
-
-    private fun clickNodeReliably(target: UiNode, targetPkg: String, windowKey: String): Boolean {
-        val now = System.currentTimeMillis()
-        if (lastWindowKey == windowKey && now - lastClickTime < DEBOUNCE_MS) return false
+        if (!forceGesture && lastWindowKey == windowKey && now - lastClickTime < DEBOUNCE_MS) return false
 
         var actedByAction = false
-        val candidateRoots = collectLiveRootsForPackage(targetPkg)
-        for (liveRoot in candidateRoots) {
-            val liveNode = findLiveNodeByBoundsOrId(liveRoot, target)
-            if (liveNode != null) {
-                var cur: AccessibilityNodeInfo? = liveNode
-                var depth = 0
-                while (cur != null && depth < 4 && !actedByAction) {
-                    if (cur.isClickable && cur.isEnabled) {
-                        actedByAction = runCatching {
-                            cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        }.getOrDefault(false)
+        if (!forceGesture) {
+            val candidateRoots = collectLiveRootsForPackage(targetPkg)
+            for (liveRoot in candidateRoots) {
+                val liveNode = findLiveNodeByBoundsOrId(liveRoot, target)
+                if (liveNode != null) {
+                    var cur: AccessibilityNodeInfo? = liveNode
+                    var depth = 0
+                    while (cur != null && depth < 4 && !actedByAction) {
+                        if (cur.isClickable && cur.isEnabled) {
+                            actedByAction = runCatching {
+                                cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                            }.getOrDefault(false)
+                        }
+                        val nextParent = runCatching { cur.parent }.getOrNull()
+                        if (cur !== liveNode) recycleSafely(cur)
+                        cur = nextParent
+                        depth++
                     }
-                    val nextParent = runCatching { cur.parent }.getOrNull()
-                    if (cur !== liveNode) recycleSafely(cur)
-                    cur = nextParent
-                    depth++
+                    if (cur != null && cur !== liveNode) recycleSafely(cur)
+                    recycleSafely(liveNode)
                 }
-                if (cur != null && cur !== liveNode) recycleSafely(cur)
-                recycleSafely(liveNode)
+                recycleSafely(liveRoot)
+                if (actedByAction) break
             }
-            recycleSafely(liveRoot)
-            if (actedByAction) break
         }
 
-        // ACTION_CLICK başarısızsa veya tıklanan düğüm hala kapanmadıysa gerçek dokunma jesti gönder
         var actedByGesture = false
-        if (!actedByAction && target.bounds.width > 0 && target.bounds.height > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        if ((!actedByAction || forceGesture) && target.bounds.width > 0 && target.bounds.height > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val tapX = ((target.bounds.left + target.bounds.right) / 2f).coerceAtLeast(2f)
             val tapY = ((target.bounds.top + target.bounds.bottom) / 2f).coerceAtLeast(2f)
             actedByGesture = dispatchHumanTap(tapX, tapY)
@@ -597,6 +695,14 @@ class AutoAdCloserService : AccessibilityService() {
         return success
     }
 
+    private fun clearAdSession() {
+        adSessionStartedAtMs = 0L
+        popupDismissAttempts = 0
+        closeNodeRepeatCount = 0
+        backFallbackCount = 0
+        freeRetriesWithoutAd = 0
+    }
+
     private fun bringTargetAppToFront(targetPkg: String) {
         val intent = packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
             addFlags(
@@ -608,7 +714,8 @@ class AutoAdCloserService : AccessibilityService() {
         if (intent != null) {
             val launched = runCatching { startActivity(intent) }.isSuccess
             if (launched) {
-                adSessionStartedAtMs = 0L
+                clearAdSession()
+                pushLog("Oyuna dönüldü: ${targetPkg.substringAfterLast('.')}")
                 _lastStatus.value = "Otomatik geri dönüldü: ${targetPkg.substringAfterLast('.')}"
             }
         }
@@ -626,11 +733,7 @@ class AutoAdCloserService : AccessibilityService() {
         runCatching {
             for (win in windows.orEmpty()) {
                 val r = win.root ?: continue
-                if (r.packageName?.toString() == targetPkg) {
-                    out += r
-                } else {
-                    recycleSafely(r)
-                }
+                if (r.packageName?.toString() == targetPkg) out += r else recycleSafely(r)
             }
         }
         if (out.isEmpty()) {
@@ -646,12 +749,9 @@ class AutoAdCloserService : AccessibilityService() {
     private fun dispatchHumanTap(x: Float, y: Float): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         return runCatching {
-            val safeX = x.coerceAtLeast(2f)
-            val safeY = y.coerceAtLeast(2f)
-            val path = Path().apply { moveTo(safeX, safeY) }
+            val path = Path().apply { moveTo(x.coerceAtLeast(2f), y.coerceAtLeast(2f)) }
             val stroke = GestureDescription.StrokeDescription(path, 0L, 75L)
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            dispatchGesture(gesture, null, null)
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
         }.getOrDefault(false)
     }
 
@@ -665,9 +765,7 @@ class AutoAdCloserService : AccessibilityService() {
             targetRect.right == target.bounds.right &&
             targetRect.bottom == target.bounds.bottom
 
-        if (sameId && sameBounds) {
-            return runCatching { AccessibilityNodeInfo.obtain(root) }.getOrNull()
-        }
+        if (sameId && sameBounds) return runCatching { AccessibilityNodeInfo.obtain(root) }.getOrNull()
         for (i in 0 until root.childCount) {
             val child = root.getChild(i) ?: continue
             val match = findLiveNodeByBoundsOrId(child, target)
@@ -762,9 +860,7 @@ class AutoAdCloserService : AccessibilityService() {
     }
 
     private fun releaseWakeLock() {
-        runCatching {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        }
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
     }
 
@@ -780,7 +876,7 @@ class AutoAdCloserService : AccessibilityService() {
         _lastStatus.value = when {
             !_engineEnabled.value -> "Oto-tıklayıcı duraklatıldı."
             count == 0 -> "Servis hazır · Hedef oyun seçin."
-            _autoWheelFreeLoop.value -> "Aktif · $count oyunda Çark → Ücretsiz → X döngüsü hazır."
+            _autoWheelFreeLoop.value -> "Aktif · $count oyunda Çark → Ücretsiz → Görsel X hazır."
             else -> "Aktif · $count oyunda sadece ödüllü reklam X kapatılıyor."
         }
     }
@@ -793,10 +889,11 @@ class AutoAdCloserService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        _lastStatus.value = "Erişilebilirlik servisi kesintiye uğradı."
+        pushLog("Erişilebilirlik servisi kesintiye uğradı")
     }
 
     override fun onDestroy() {
+        instanceRef = null
         watcherJob?.cancel()
         releaseWakeLock()
         _isRunning.value = false
@@ -808,14 +905,18 @@ class AutoAdCloserService : AccessibilityService() {
     companion object {
         private const val DEBOUNCE_MS = 550L
         private const val ACTION_COOLDOWN_MS = 650L
+        private const val VISION_ACTION_COOLDOWN_MS = 1_150L
         private const val REDIRECT_COOLDOWN_MS = 600L
-        private const val WATCHER_INTERVAL_MS = 500L
+        private const val WATCHER_INTERVAL_MS = 550L
         private const val INITIAL_ENTER_DELAY_MS = 1_500L
         private const val AFTER_WHEEL_DELAY_MS = 1_800L
         private const val WAIT_AD_START_MS = 5_000L
         private const val POST_AD_COOLDOWN_MS = 3_500L
-        private const val MAX_TREE_DEPTH = 22
+        private const val MAX_TREE_DEPTH = 26
         private const val SESSION_GRACE_WINDOW_MS = 5 * 60 * 1000L
+
+        private var instanceRef: WeakReference<AutoAdCloserService>? = null
+        private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -831,6 +932,9 @@ class AutoAdCloserService : AccessibilityService() {
 
         private val _keepScreenOn = MutableStateFlow(true)
         val keepScreenOn: StateFlow<Boolean> = _keepScreenOn.asStateFlow()
+
+        private val _autoVisionX = MutableStateFlow(true)
+        val autoVisionX: StateFlow<Boolean> = _autoVisionX.asStateFlow()
 
         private val _isCalibrating = MutableStateFlow(false)
         val isCalibrating: StateFlow<Boolean> = _isCalibrating.asStateFlow()
@@ -856,35 +960,54 @@ class AutoAdCloserService : AccessibilityService() {
         private val _lastStatus = MutableStateFlow("Hazır · İzin verin, oyunu seçin ve başlatın.")
         val lastStatus: StateFlow<String> = _lastStatus.asStateFlow()
 
+        private val _recentLogs = MutableStateFlow<List<String>>(emptyList())
+        val recentLogs: StateFlow<List<String>> = _recentLogs.asStateFlow()
+
+        fun pushLog(message: String) {
+            val line = "${timeFormat.format(Date())} · $message"
+            _recentLogs.value = (listOf(line) + _recentLogs.value).take(8)
+        }
+
+        fun captureScreenAndOpenCrop(onResult: (Boolean) -> Unit = {}) {
+            val svc = instanceRef?.get()
+            if (svc == null) {
+                pushLog("Ekran yakalanamadı: Erişilebilirlik servisi kapalı")
+                onResult(false)
+                return
+            }
+            svc.serviceScope.launch {
+                val bmp = VisionCloseHelper.captureBitmap(svc, svc.mainExecutor, force = true)
+                if (bmp != null) {
+                    TemplateStorage.setPendingCropBitmap(bmp)
+                    pushLog("Ekran yakalandı (${bmp.width}×${bmp.height}) → Kırpma açılıyor")
+                    val intent = Intent(svc, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    }
+                    runCatching { svc.startActivity(intent) }
+                    onResult(true)
+                } else {
+                    pushLog("Ekran yakalanamadı (Android 11+ & canTakeScreenshot gerekli)")
+                    onResult(false)
+                }
+            }
+        }
+
         fun setEngineEnabled(enabled: Boolean) {
             _engineEnabled.value = enabled
             _lastStatus.value = if (enabled) {
                 val c = _selectedPackages.value.size
-                if (c > 0) "Aktif · $c oyunda oto Çark → Ücretsiz → X çalışıyor." else "Hazır · Oyun seçin."
+                if (c > 0) "Aktif · $c oyunda oto Çark → Ücretsiz → Görsel X çalışıyor." else "Hazır · Oyun seçin."
             } else {
                 "Oto-tıklayıcı duraklatıldı."
             }
         }
 
-        fun setAutoClickWatchAd(enabled: Boolean) {
-            _autoClickWatchAd.value = enabled
-        }
-
-        fun setAutoWheelFreeLoop(enabled: Boolean) {
-            _autoWheelFreeLoop.value = enabled
-        }
-
-        fun setKeepScreenOn(enabled: Boolean) {
-            _keepScreenOn.value = enabled
-        }
-
-        fun setCalibrating(calibrating: Boolean) {
-            _isCalibrating.value = calibrating
-        }
-
-        fun setTapPoints(points: AutomationTapPoints) {
-            _tapPoints.value = points.clamped()
-        }
+        fun setAutoClickWatchAd(enabled: Boolean) { _autoClickWatchAd.value = enabled }
+        fun setAutoWheelFreeLoop(enabled: Boolean) { _autoWheelFreeLoop.value = enabled }
+        fun setKeepScreenOn(enabled: Boolean) { _keepScreenOn.value = enabled }
+        fun setAutoVisionX(enabled: Boolean) { _autoVisionX.value = enabled }
+        fun setCalibrating(calibrating: Boolean) { _isCalibrating.value = calibrating }
+        fun setTapPoints(points: AutomationTapPoints) { _tapPoints.value = points.clamped() }
 
         fun setSelectedPackages(packages: Set<String>) {
             _selectedPackages.value = packages.toSet()
@@ -893,7 +1016,7 @@ class AutoAdCloserService : AccessibilityService() {
             } else if (packages.isEmpty()) {
                 "Önce Home ekranından oyun seçin."
             } else {
-                "Aktif · ${packages.size} oyunda oto Çark → Ücretsiz → X hazır."
+                "Aktif · ${packages.size} oyunda oto Çark → Ücretsiz → Görsel X hazır."
             }
         }
 
@@ -901,6 +1024,7 @@ class AutoAdCloserService : AccessibilityService() {
             _skippedCount.value = 0
             _wheelTapCount.value = 0
             _freeTapCount.value = 0
+            _recentLogs.value = emptyList()
         }
     }
 }

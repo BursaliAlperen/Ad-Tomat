@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,15 +28,22 @@ import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,6 +86,7 @@ import com.example.ui.theme.HeroAccentMint
 import com.example.ui.theme.HeroBackgroundDark
 import com.example.ui.theme.PriorityOneColor
 import com.example.ui.theme.PriorityThreeColor
+import com.example.vision.SavedTemplate
 import kotlin.math.roundToInt
 
 /**
@@ -96,6 +105,10 @@ fun HomeScreen(
     autoClickWatchAd: Boolean,
     autoWheelFreeLoop: Boolean,
     keepScreenOn: Boolean,
+    autoVisionX: Boolean,
+    screenCaptureActive: Boolean,
+    savedTemplates: List<SavedTemplate>,
+    recentLogs: List<String>,
     tapPoints: AutomationTapPoints,
     wheelTapCount: Int,
     freeTapCount: Int,
@@ -108,10 +121,15 @@ fun HomeScreen(
     isLoadingApps: Boolean,
     onToggleEngine: (Boolean) -> Unit,
     onToggleBubble: () -> Unit,
+    onToggleScreenCapture: () -> Unit,
     onLaunchTargetGame: () -> Unit,
     onToggleAutoClickWatchAd: (Boolean) -> Unit,
     onToggleAutoWheelFreeLoop: (Boolean) -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
+    onToggleAutoVisionX: (Boolean) -> Unit,
+    onPickImageForCrop: () -> Unit,
+    onCaptureLiveForCrop: () -> Unit,
+    onDeleteTemplate: (String) -> Unit,
     onStartCalibration: () -> Unit,
     onResetTapPoints: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -200,6 +218,95 @@ fun HomeScreen(
                     )
 
                     SettingToggleRow(
+                        icon = Icons.Rounded.Visibility,
+                        iconTint = HeroAccentMint,
+                        title = stringResource(R.string.auto_vision_x_title),
+                        subtitle = stringResource(R.string.auto_vision_x_desc),
+                        checked = autoVisionX,
+                        switchTag = "switch_auto_vision_x",
+                        onCheckedChange = onToggleAutoVisionX
+                    )
+
+                    // CANLI EKRAN KAYDI / TARAMA (MediaProjection Foreground Service)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (screenCaptureActive) {
+                            PriorityOneColor.copy(alpha = 0.12f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (screenCaptureActive) PriorityOneColor else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background((if (screenCaptureActive) PriorityOneColor else MaterialTheme.colorScheme.primary).copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (screenCaptureActive) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                                        contentDescription = null,
+                                        tint = if (screenCaptureActive) PriorityOneColor else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.screen_capture_title),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.screen_capture_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = onToggleScreenCapture,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("btn_toggle_screen_capture"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (screenCaptureActive) AmberContainerDark else PriorityOneColor,
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = if (screenCaptureActive) Icons.Rounded.Stop else Icons.Rounded.Videocam,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (screenCaptureActive) {
+                                        stringResource(R.string.btn_stop_screen_capture)
+                                    } else {
+                                        stringResource(R.string.btn_start_screen_capture)
+                                    },
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    SettingToggleRow(
                         icon = Icons.Rounded.SkipNext,
                         iconTint = MaterialTheme.colorScheme.primary,
                         title = stringResource(R.string.opt_auto_watch_title),
@@ -208,6 +315,139 @@ fun HomeScreen(
                         switchTag = "switch_auto_watch_ad",
                         onCheckedChange = onToggleAutoClickWatchAd
                     )
+
+                    // EKRANDAN GÖRSEL KIRP (Çark / Ücretsiz / X şablonları)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, HeroAccentMint.copy(alpha = 0.4f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Crop,
+                                    contentDescription = null,
+                                    tint = HeroAccentMint,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.vision_crop_title),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.vision_crop_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            if (savedTemplates.isNotEmpty()) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(savedTemplates, key = { it.id }) { tmpl ->
+                                        val bmp = remember(tmpl.id, tmpl.preview) { tmpl.preview.asImageBitmap() }
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            border = BorderStroke(1.dp, HeroAccentMint.copy(alpha = 0.35f))
+                                        ) {
+                                            Box(modifier = Modifier.padding(6.dp)) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Image(
+                                                        bitmap = bmp,
+                                                        contentDescription = tmpl.kind.label,
+                                                        contentScale = ContentScale.Fit,
+                                                        modifier = Modifier
+                                                            .size(48.dp)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(Color.Black)
+                                                    )
+                                                    Text(
+                                                        text = if (tmpl.isBuiltIn) {
+                                                            "${tmpl.kind.label} · ${stringResource(R.string.tmpl_builtin_badge)}"
+                                                        } else {
+                                                            tmpl.kind.label
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                                if (!tmpl.isBuiltIn) {
+                                                    IconButton(
+                                                        onClick = { onDeleteTemplate(tmpl.id) },
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .size(48.dp)
+                                                            .testTag("btn_del_tmpl_${tmpl.id}")
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(18.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color(0xFFD32F2F)),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Close,
+                                                                contentDescription = "Şablonu sil",
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(12.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onPickImageForCrop,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("btn_pick_gallery_crop"),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.btn_pick_gallery_crop), maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = onCaptureLiveForCrop,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("btn_capture_live_crop"),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Screenshot, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.btn_capture_live_crop), maxLines = 1)
+                                }
+                            }
+                        }
+                    }
 
                     // Hedef Noktalar Kalibrasyon Kartı (1 Çark / 2 Ücretsiz)
                     Surface(
@@ -308,6 +548,42 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2.5 CANLI TEŞHİS GÜNLÜĞÜ (neden bastı / basmadı hemen görünür)
+        item(key = "home_diag_logs") {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.diag_log_title),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    if (recentLogs.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.diag_log_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        recentLogs.forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }

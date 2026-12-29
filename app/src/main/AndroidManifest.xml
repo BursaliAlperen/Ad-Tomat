@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Android 11+ uygulama seçici için QUERY_ALL_PACKAGES gerektirmeyen launcher görünürlüğü -->
@@ -55,6 +56,12 @@
         <service
             android:name=".service.FloatingBubbleService"
             android:exported="false" />
+
+        <!-- Gerçek Canlı Ekran Tarama (MediaProjection Foreground Service) -->
+        <service
+            android:name=".service.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
     </application>
 

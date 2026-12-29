@@ -1,0 +1,205 @@
+package com.example
+
+import com.example.detector.NodeRect
+import com.example.detector.UiNode
+import com.example.rewarded.RewardedAdSessionController
+import com.example.vision.PixelBuffer
+import com.example.vision.ScreenTemplateMatcher
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class VisionMatcherTest {
+
+    private fun makeBuffer(w: Int, h: Int, fillArgb: Int): Pair<IntArray, PixelBuffer> {
+        val arr = IntArray(w * h) { fillArgb }
+        return arr to PixelBuffer(w, h, arr)
+    }
+
+    private fun drawX(arr: IntArray, w: Int, cx: Int, cy: Int, radius: Int, color: Int, thickness: Int = 2) {
+        for (d in -radius..radius) {
+            for (t in -thickness / 2..thickness / 2) {
+                val x1 = cx + d
+                val y1 = cy + d + t
+                val x2 = cx + d
+                val y2 = cy - d + t
+                if (x1 in 0 until w && y1 in 0 until arr.size / w) arr[y1 * w + x1] = color
+                if (x2 in 0 until w && y2 in 0 until arr.size / w) arr[y2 * w + x2] = color
+            }
+        }
+    }
+
+    @Test
+    fun `auto close X detector finds white X on dark top-right corner`() {
+        val w = 640
+        val h = 400
+        val arr = IntArray(w * h) { 0xFF1A1A1A.toInt() }
+        // Draw crisp white X in top-right corner
+        val targetX = 604
+        val targetY = 34
+        drawX(arr, w, targetX, targetY, radius = 9, color = 0xFFFFFFFF.toInt(), thickness = 2)
+
+        val buf = PixelBuffer(w, h, arr)
+        val hit = ScreenTemplateMatcher.findAutoCloseXInCorners(buf)
+        assertNotNull("Expected white X on dark corner to be detected", hit)
+        assertTrue("Expected X near $targetX, got ${hit!!.x}", abs(hit.x - targetX) <= 6)
+        assertTrue("Expected Y near $targetY, got ${hit.y}", abs(hit.y - targetY) <= 6)
+        assertTrue(hit.label.contains("Sağ Üst"))
+    }
+
+    @Test
+    fun `auto close X detector finds dark grey X on white Play Store top-right corner`() {
+        val w = 640
+        val h = 400
+        val arr = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        val targetX = 600
+        val targetY = 38
+        drawX(arr, w, targetX, targetY, radius = 9, color = 0xFF424242.toInt(), thickness = 2)
+
+        val buf = PixelBuffer(w, h, arr)
+        val hit = ScreenTemplateMatcher.findAutoCloseXInCorners(buf)
+        assertNotNull("Expected dark X on white sheet to be detected", hit)
+        assertTrue(abs(hit!!.x - targetX) <= 6)
+        assertTrue(abs(hit.y - targetY) <= 6)
+    }
+
+    @Test
+    fun `auto close X detector ignores solid square and plain background`() {
+        val w = 640
+        val h = 400
+        val arr = IntArray(w * h) { 0xFF222222.toInt() }
+        // Solid bright square in top-right corner (NOT an X!)
+        for (y in 20..44) {
+            for (x in 580..604) {
+                arr[y * w + x] = 0xFFFFFFFF.toInt()
+            }
+        }
+        val hit = ScreenTemplateMatcher.findAutoCloseXInCorners(PixelBuffer(w, h, arr))
+        assertNull("Solid square must NOT be mistaken for an X close button", hit)
+    }
+
+    @Test
+    fun `template matcher locates green free button at exact center and rejects wrong color`() {
+        val sw = 320
+        val sh = 200
+        val screenArr = IntArray(sw * sh) { 0xFF1E2235.toInt() }
+        // Draw green rectangle with white inner stripe (ÜCRETSİZ-like button)
+        val bx = 220
+        val by = 160
+        val bw = 48
+        val bh = 20
+        for (y in by until by + bh) {
+            for (x in bx until bx + bw) {
+                screenArr[y * sw + x] = if (y in by + 8..by + 11 && x in bx + 10..bx + 38) {
+                    0xFFFFFFFF.toInt()
+                } else {
+                    0xFF2E9E5B.toInt()
+                }
+            }
+        }
+        // Build identical template crop
+        val tmplArr = IntArray(bw * bh)
+        for (y in 0 until bh) {
+            for (x in 0 until bw) {
+                tmplArr[y * bw + x] = screenArr[(by + y) * sw + (bx + x)]
+            }
+        }
+        val hit = ScreenTemplateMatcher.findTemplate(
+            screen = PixelBuffer(sw, sh, screenArr),
+            template = PixelBuffer(bw, bh, tmplArr),
+            threshold = 0.85f,
+            label = "2 Ücretsiz"
+        )
+        assertNotNull(hit)
+        assertTrue(abs(hit!!.x - (bx + bw / 2)) <= 2)
+        assertTrue(abs(hit.y - (by + bh / 2)) <= 2)
+        assertTrue(hit.score >= 0.90f)
+    }
+
+    @Test
+    fun `play store popup closer catches X on tall Galaxy Tab 2560x1600 sheet`() {
+        val ctrl = RewardedAdSessionController()
+        // Root window is full dimmed screen 0..2560 x 0..1600; sheet X is at y=470 (~0.29 of height)
+        val fullDimmed = UiNode(
+            id = "root",
+            className = "FrameLayout",
+            bounds = NodeRect(0, 0, 2560, 1600),
+            children = listOf(
+                UiNode("com.android.vending:id/search_btn", "ImageView", contentDescription = "Ara", isClickable = true, bounds = NodeRect(1740, 440, 1820, 520)),
+                UiNode("com.android.vending:id/btn_x", "ImageView", contentDescription = null, isClickable = true, bounds = NodeRect(1840, 440, 1920, 520))
+            )
+        )
+        val chosen = ctrl.findPopupCloseNode(fullDimmed, fullDimmed.bounds)
+        assertNotNull("Expected fallback X on centered Galaxy Tab Play Store dialog", chosen)
+        assertEquals("com.android.vending:id/btn_x", chosen?.id)
+    }
+
+    @Test
+    fun `alpha-masked template matcher ignores transparent corners over changed background`() {
+        val sw = 200
+        val sh = 140
+        // Screen has a completely different dark purple background
+        val screenArr = IntArray(sw * sh) { 0xFF4B286D.toInt() }
+        val bx = 90
+        val by = 60
+        val tw = 40
+        val th = 40
+        // Draw vivid orange/gold circular wheel center on the screen
+        for (y in 0 until th) {
+            for (x in 0 until tw) {
+                val dx = x - tw / 2
+                val dy = y - th / 2
+                if (dx * dx + dy * dy <= 16 * 16) {
+                    screenArr[(by + y) * sw + (bx + x)] = if (dx * dx + dy * dy <= 6 * 6) {
+                        0xFFFFD54F.toInt()
+                    } else {
+                        0xFF00C853.toInt()
+                    }
+                }
+            }
+        }
+        // Build template with alpha=0 outside the circle
+        val tmplArr = IntArray(tw * th)
+        for (y in 0 until th) {
+            for (x in 0 until tw) {
+                val dx = x - tw / 2
+                val dy = y - th / 2
+                tmplArr[y * tw + x] = if (dx * dx + dy * dy <= 16 * 16) {
+                    if (dx * dx + dy * dy <= 6 * 6) 0xFFFFD54F.toInt() else 0xFF00C853.toInt()
+                } else {
+                    0x00000000 // transparent background
+                }
+            }
+        }
+        val hit = ScreenTemplateMatcher.findTemplate(
+            screen = PixelBuffer(sw, sh, screenArr),
+            template = PixelBuffer(tw, th, tmplArr),
+            threshold = 0.85f,
+            label = "1 Çark"
+        )
+        assertNotNull("Expected transparent circular wheel to match on new background", hit)
+        assertTrue(abs(hit!!.x - (bx + tw / 2)) <= 2)
+        assertTrue(abs(hit.y - (by + th / 2)) <= 2)
+    }
+
+    @Test
+    fun `auto close detector finds bottom-left back arrow on AdMob end card`() {
+        val w = 640
+        val h = 400
+        val arr = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        // Draw dark grey left arrow "←" in bottom-left corner (like Google reklamları footer)
+        val cx = 28
+        val cy = 360
+        for (d in -6..6) arr[cy * w + (cx + d)] = 0xFF424242.toInt()
+        for (d in 1..5) {
+            arr[(cy - d) * w + (cx - 6 + d)] = 0xFF424242.toInt()
+            arr[(cy + d) * w + (cx - 6 + d)] = 0xFF424242.toInt()
+        }
+        val hit = ScreenTemplateMatcher.findAutoCloseXInCorners(PixelBuffer(w, h, arr))
+        assertNotNull("Expected bottom-left ← arrow to be detected", hit)
+        assertTrue(hit!!.label.contains("Ok"))
+    }
+}
