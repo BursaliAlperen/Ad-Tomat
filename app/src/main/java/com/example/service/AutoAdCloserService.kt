@@ -886,7 +886,7 @@ class AutoAdCloserService : AccessibilityService() {
                 lastClaimTapAtMs = now
                 lastActionAtMs = now
                 nextLoopActionAtMs = now + 1_600L
-                pushLog("Dokun ve Al → hedef (${tapX.toInt()}, ${tapY.toInt}) tıklama gönderildi")
+                pushLog("Dokun ve Al → hedef (${tapX.toInt()}, ${tapY.toInt()}) tıklama gönderildi")
                 _lastStatus.value = "Dokun ve Al → 1 kez tıklandı"
                 _currentStepLabel.value = "Ödül alındı (1× dokun)"
                 return true
