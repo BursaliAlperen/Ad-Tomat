@@ -834,7 +834,9 @@ class AutoAdCloserService : AccessibilityService() {
         val templates = TemplateStorage.templatesOf(TemplateKind.CLAIM)
         if (templates.isEmpty()) return false
 
-        val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor) ?: return false
+        // Saved CLAIM template is configured: if a fresh frame is temporarily unavailable,
+        // hold this phase instead of falling through and tapping another game control.
+        val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor) ?: return true
         val (bmp, rw, rh) = frame
         val match = try {
             VisionCloseHelper.findTemplateMatch(
