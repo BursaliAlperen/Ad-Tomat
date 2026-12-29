@@ -59,6 +59,8 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          echo "Kullanılan debug.keystore SHA-256 parmak izi:"
+          keytool -list -v -keystore debug.keystore -storepass android | grep -E "SHA256:" || true
 
       - name: gradlew çalıştırma izni ver
         run: chmod +x gradlew
@@ -87,8 +89,8 @@ jobs:
           CI_GRADLE_ARGS: -Dorg.gradle.jvmargs=-Xmx2048m -Dorg.gradle.workers.max=2
         run: |
           set -o pipefail
-          export VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
-          export VERSION_NAME="1.${GITHUB_RUN_NUMBER}"
+          export VERSION_CODE=$((200 + GITHUB_RUN_NUMBER))
+          export VERSION_NAME="2.${GITHUB_RUN_NUMBER}"
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "Derlenen sürüm: versionCode=$VERSION_CODE, versionName=$VERSION_NAME"
@@ -96,14 +98,24 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
             export KEYSTORE_PATH="$PWD/my-upload-key.jks"
             ./gradlew :app:assembleRelease $CI_GRADLE_ARGS 2>&1 | tee apk-build.log
-            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            APK_PATH="app/build/outputs/apk/release/app-release.apk"
+            echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
             echo "apk_mode=release-signed" >> "$GITHUB_OUTPUT"
           else
             echo "KEYSTORE secrets tanımlı değil; kurulum için sabit debug-imzalı APK oluşturuluyor."
             ./gradlew :app:assembleDebug $CI_GRADLE_ARGS 2>&1 | tee apk-build.log
-            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+            echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
             echo "apk_mode=debug-signed" >> "$GITHUB_OUTPUT"
           fi
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ] && [ -f "$APK_PATH" ]; then
+            SIGN_SHA256="$("$APKSIGNER" verify --print-certs "$APK_PATH" | grep -m1 'SHA-256 digest:' | awk -F': ' '{print $NF}' || echo 'bilinmiyor')"
+          else
+            SIGN_SHA256="$(keytool -list -v -keystore debug.keystore -storepass android 2>/dev/null | grep -m1 'SHA256:' | awk '{print $2}' || echo 'bilinmiyor')"
+          fi
+          echo "sign_sha256=$SIGN_SHA256" >> "$GITHUB_OUTPUT"
+          echo "APK İmza SHA-256: $SIGN_SHA256"
 
       - name: APK artifact yükle
         uses: actions/upload-artifact@v4
@@ -120,6 +132,7 @@ jobs:
             Reklam Kapatıcı APK derlemesi (yüklü uygulamanın üstüne doğrudan güncellenebilir).
             - Mod: `${{ steps.build_apk.outputs.apk_mode }}`
             - Sürüm: `${{ steps.build_apk.outputs.version_name }}` (`versionCode=${{ steps.build_apk.outputs.version_code }}`)
+            - İmza SHA-256: `${{ steps.build_apk.outputs.sign_sha256 }}`
             - Birim testi durumu: `${{ steps.unit_tests.outcome }}`
           files: ${{ steps.build_apk.outputs.apk_path }}
           draft: false

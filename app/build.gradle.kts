@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.reklamkapatici.krmxvd"
     minSdk = 24
     targetSdk = 37
-    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull()?.takeIf { it > 0 } ?: 2
-    versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.1"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull()?.takeIf { it > 0 } ?: 200
+    versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
