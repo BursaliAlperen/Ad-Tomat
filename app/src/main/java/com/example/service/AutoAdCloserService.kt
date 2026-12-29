@@ -518,8 +518,9 @@ class AutoAdCloserService : AccessibilityService() {
             return
         }
 
-        // Çark animasyonu başladıysa, Ücretsiz henüz görünene kadar ekran merkezine
-        // düzenli dokun. Bu blok wheelMatch tekrarını da engelleyerek animasyonun
+        // Çark animasyonu başladıysa, Ücretsiz henüz görünene kadar aynı Çark düğmesi
+        // koordinatına dokun. Ekran merkezi sabit hedef değildir; oyun düzenine göre değişir.
+        // Bu blok wheelMatch tekrarını da engelleyerek animasyonun
         // ortasında aynı Çark düğmesine spam yapılmasını önler.
         if (spinTapUntilMs > now) {
             if (now - lastSpinTapAtMs >= SPIN_TAP_INTERVAL_MS) {
