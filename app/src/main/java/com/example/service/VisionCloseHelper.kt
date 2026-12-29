@@ -129,7 +129,7 @@ object VisionCloseHelper {
         searchCenterPopupX: Boolean = false
     ): ScreenShotMatch? {
         val (buf, scales) = downscaleForScan(fullBitmap, realScreenW, realScreenH)
-        val (sx, sy) = scales
+        val (sx, sy) = ScreenCoordinateMapper.scaleFactors(buf.width, buf.height, realScreenW, realScreenH)
 
         // 1) Önce kullanıcının kırptığı X / Kapat şablonlarını TÜM EKRANDA ve çoklu ölçekte dene
         val savedX = TemplateStorage.templatesOf(TemplateKind.CLOSE_X)
@@ -210,7 +210,7 @@ object VisionCloseHelper {
         val list = TemplateStorage.templatesOf(kind)
         if (list.isEmpty()) return null
         val (buf, scales) = downscaleForScan(fullBitmap, realScreenW, realScreenH)
-        val (sx, sy) = scales
+        val (sx, sy) = ScreenCoordinateMapper.scaleFactors(buf.width, buf.height, realScreenW, realScreenH)
 
         var best: MatchResult? = null
         for (tmpl in list) {
