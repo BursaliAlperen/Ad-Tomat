@@ -578,53 +578,21 @@ class AutoAdCloserService : AccessibilityService() {
             return
         }
 
-        // Şablon bulunamadığında koordinat yedeğini devre dışı bırakma.
-        // Oyun UI'si Canvas/SurfaceView ise erişilebilirlik ağacı boş olabilir;
-        // bu durumda kayıtlı kalibre noktaları gerçek dokunma yoludur.
-        // Kullanıcı şablonları bilerek silmişse kalibre edilmiş koordinat yedeği.
-        // Bu mod da sınırsız döngüdür; her tıklamadan sonra ekranın değişmesi beklenir.
+        // Sadece kaydedilmiş görsel şablonlarıyla tıkla. Koordinat yedeği KAPALI:
+        // eşleşme yoksa yeni kare alıp tara; asla tahmini noktaya dokunma.
         if (now < nextLoopActionAtMs) return
-        when (loopStep) {
-            AutoLoopStep.CLICK_WHEEL -> {
-                val tx = screenW * pts.wheelXRatio
-                val ty = screenH * pts.wheelYRatio
-                if (dispatchGestureAndAwait(tx, ty)) {
-                    lastWheelTapAtMs = now
-                    spinTapX = tx
-                    spinTapY = ty
-                    spinTapUntilMs = now + SPIN_TAP_WINDOW_MS
-                    lastSpinTapAtMs = 0L
-                    _wheelTapCount.value = _wheelTapCount.value + 1
-                    _spinCycleCount.value = _spinCycleCount.value + 1
-                    loopStep = AutoLoopStep.CLICK_FREE
-                    nextLoopActionAtMs = now + AFTER_WHEEL_DELAY_MS
-                    pushLog("Kalibre Çark koordinatı → (${tx.toInt()}, ${ty.toInt()})")
-                } else nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
-            }
-            AutoLoopStep.CLICK_FREE -> {
-                val tx = screenW * pts.freeXRatio
-                val ty = screenH * pts.freeYRatio
-                if (dispatchGestureAndAwait(tx, ty)) {
-                    lastFreeTapAtMs = now
-                    _freeTapCount.value = _freeTapCount.value + 1
-                    loopStep = AutoLoopStep.WAIT_AD_START
-                    nextLoopActionAtMs = now + WAIT_AD_START_MS
-                    pushLog("Kalibre Ücretsiz koordinatı → (${tx.toInt()}, ${ty.toInt()})")
-                } else nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
-            }
-            AutoLoopStep.WAIT_AD_START -> {
-                // Reklam başlamadıysa aynı ödül düğmesini yeniden dene; çarka dönüp
-                // ücretsiz akışını atlama.
-                loopStep = AutoLoopStep.CLICK_FREE
-                nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
-                _currentStepLabel.value = "Reklam başlamadı · Ücretsiz yeniden denenecek"
-                pushLog("Reklam açılmadı; Ücretsiz aşamasına geri dönülüyor")
-            }
-            AutoLoopStep.COOLDOWN_AFTER_AD, AutoLoopStep.WATCHING_AD -> {
-                loopStep = AutoLoopStep.CLICK_WHEEL
-                nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
-            }
+        if (!wheelTemplatesExist || !freeTemplatesExist) {
+            _currentStepLabel.value = "Görsel şablon eksik · Çark ve Ücretsiz görsellerini kaydedin"
+            return
         }
+        _currentStepLabel.value = when (loopStep) {
+            AutoLoopStep.CLICK_WHEEL -> "Çark görseli aranıyor"
+            AutoLoopStep.CLICK_FREE -> "Ücretsiz görseli aranıyor"
+            AutoLoopStep.WAIT_AD_START -> "Reklam başlangıcı bekleniyor"
+            AutoLoopStep.COOLDOWN_AFTER_AD -> "Sonraki tur bekleniyor"
+            AutoLoopStep.WATCHING_AD -> "Reklam izleniyor"
+        }
+        nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
     }
 
     private suspend fun handleRedirectPopup(
@@ -795,7 +763,7 @@ class AutoAdCloserService : AccessibilityService() {
         return hit
     }
 
-    private fun tryVisionCloseWithBitmap(
+    private suspend fun tryVisionCloseWithBitmap(
         bmp: android.graphics.Bitmap,
         rw: Int,
         rh: Int,
@@ -815,7 +783,7 @@ class AutoAdCloserService : AccessibilityService() {
             searchCenterPopupX = searchCenterPopupX
         )
         if (match != null) {
-            val tapped = dispatchHumanTap(match.tapX, match.tapY)
+            val tapped = dispatchGestureAndAwait(match.tapX, match.tapY)
             if (tapped) {
                 lastActionAtMs = now
                 recordSkippedSuccess("${match.label} %${(match.score * 100).roundToInt()}")
@@ -862,31 +830,52 @@ class AutoAdCloserService : AccessibilityService() {
         screenH: Int,
         now: Long
     ): Boolean {
-        if (now - lastClaimTapAtMs < CLAIM_TAP_COOLDOWN_MS) return false
-
-        // 1) Erişilebilirlik metin düğümünden "Dokun ve Al" yakala
-        val claimNode = findClaimTapTarget(root)
-        if (claimNode != null) {
-            // Metin düğümünün gerçek ekran sınırlarına dokun; ekran merkezine kör tıklama yapma.
-            val tapX = if (claimNode.bounds.width > 0) {
-                (claimNode.bounds.left + claimNode.bounds.right) / 2f
-            } else screenW * 0.5f
-            val tapY = if (claimNode.bounds.height > 0) {
-                (claimNode.bounds.top + claimNode.bounds.bottom) / 2f
-            } else screenH * 0.5f
-            val tapped = dispatchGestureAndAwait(tapX, tapY)
-            if (tapped) {
-                lastClaimTapAtMs = now
-                lastActionAtMs = now
-                nextLoopActionAtMs = now + 1_600L
-                pushLog("Dokun ve Al → hedef (${tapX.toInt()}, ${tapY.toInt()}) tıklama gönderildi")
-                _lastStatus.value = "Dokun ve Al → 1 kez tıklandı"
-                _currentStepLabel.value = "Ödül alındı (1× dokun)"
-                return true
+        // Önce kullanıcının kaydettiği CLAIM görselini ara. Eşleşme ekranda duruyorsa
+        // cooldown sırasında da alttaki Çark/Ücretsiz hedeflerine geçme.
+        val claimTemplates = TemplateStorage.templatesOf(TemplateKind.CLAIM)
+        if (claimTemplates.isNotEmpty()) {
+            val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
+            if (frame != null) {
+                val (bmp, rw, rh) = frame
+                val match = try {
+                    VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.CLAIM, 0.58f, rw, rh)
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+                if (match != null) {
+                    if (now - lastClaimTapAtMs < CLAIM_TAP_COOLDOWN_MS) return true
+                    val tapped = dispatchGestureAndAwait(match.tapX, match.tapY)
+                    if (tapped) {
+                        lastClaimTapAtMs = now
+                        lastActionAtMs = now
+                        nextLoopActionAtMs = now + 900L
+                        pushLog("CLAIM görseli %${(match.score * 100).roundToInt()} → (${match.tapX.toInt()}, ${match.tapY.toInt()}) jest tamamlandı; tekrar görünürse yeniden denenecek")
+                        _lastStatus.value = "Dokun ve Al görseli tıklandı · tepki kontrol ediliyor"
+                        _currentStepLabel.value = "Dokun ve Al sonucu doğrulanıyor"
+                    }
+                    return true
+                }
             }
         }
 
-        // 2) Unity/canvas gizli metinler için kullanıcının kırptığı CLAIM şablonu
+        // 2) Görsel şablon yoksa erişilebilirlik metnini yedek olarak kullan.
+        if (now - lastClaimTapAtMs < CLAIM_TAP_COOLDOWN_MS) return false
+        val claimNode = findClaimTapTarget(root)
+        if (claimNode != null && claimNode.bounds.width > 0 && claimNode.bounds.height > 0) {
+            val tapX = (claimNode.bounds.left + claimNode.bounds.right) / 2f
+            val tapY = (claimNode.bounds.top + claimNode.bounds.bottom) / 2f
+            if (dispatchGestureAndAwait(tapX, tapY)) {
+                lastClaimTapAtMs = now
+                lastActionAtMs = now
+                nextLoopActionAtMs = now + 900L
+                pushLog("Dokun ve Al metin düğümü → (${tapX.toInt()}, ${tapY.toInt()}) jest tamamlandı")
+                _lastStatus.value = "Dokun ve Al tıklandı · tepki kontrol ediliyor"
+                _currentStepLabel.value = "Dokun ve Al sonucu doğrulanıyor"
+            }
+            return true
+        }
+
+        // Şablon yoksa veya eşleşme yoksa diğer oyun hedefleri taranabilir.
         if (TemplateStorage.templatesOf(TemplateKind.CLAIM).isNotEmpty()) {
             val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
             if (frame != null) {
