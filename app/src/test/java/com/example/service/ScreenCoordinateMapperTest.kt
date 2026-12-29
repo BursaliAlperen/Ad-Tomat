@@ -26,4 +26,24 @@ class ScreenCoordinateMapperTest {
         assertEquals(850f, point.first, 0.001f)
         assertEquals(1200f, point.second, 0.001f)
     }
+    @Test fun mapsTemplateCenterRatherThanTopLeftCorner() {
+        val point = ScreenCoordinateMapper.mapMatchCenter(
+            matchX = 100, matchY = 200, matchWidth = 40, matchHeight = 20,
+            sourceWidth = 768, sourceHeight = 459,
+            displayWidth = 1536, displayHeight = 918
+        )
+        assertEquals(240f, point.first, 0.001f)
+        assertEquals(420f, point.second, 0.001f)
+    }
+
+    @Test fun mapsTemplateCenterWithNonUniformDisplayScaling() {
+        val point = ScreenCoordinateMapper.mapMatchCenter(
+            matchX = 100, matchY = 200, matchWidth = 40, matchHeight = 20,
+            sourceWidth = 768, sourceHeight = 459,
+            displayWidth = 1440, displayHeight = 860
+        )
+        assertEquals(225f, point.first, 0.001f)
+        assertEquals(393.33334f, point.second, 0.01f)
+    }
+
 }
