@@ -376,28 +376,51 @@ class AutoAdCloserService : AccessibilityService() {
         if (now < nextLoopActionAtMs) return
         val pts = _tapPoints.value.clamped()
 
-        // WAIT_AD_START: önce ekranda hala yeşil ÜCRETSİZ butonu var mı bak;
-        // hala oyun içindeysek X/geri arama (yanlışlıkla ŞANSLI ÇARK'tan çıkma!).
+        // WAIT_AD_START: önce ekranda hala yeşil ÜCRETSİZ veya Çark butonu var mı bak;
+        // ikisi de YOKSA (ör: AppLovin/Unity playable reklam) üst köşe X'i hemen tara!
         if (loopStep == AutoLoopStep.WAIT_AD_START) {
-            val freeStillVisible = if (TemplateStorage.templatesOf(TemplateKind.FREE).isNotEmpty()) {
-                val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
-                val match = frame?.let { (bmp, rw, rh) ->
-                    VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.70f, realScreenW = rw, realScreenH = rh).also {
-                        bmp.recycle()
-                    }
+            var freeStillVisible = false
+            var wheelStillVisible = false
+            val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
+            if (frame != null) {
+                val (bmp, rw, rh) = frame
+                if (TemplateStorage.templatesOf(TemplateKind.FREE).isNotEmpty()) {
+                    freeStillVisible = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.70f, realScreenW = rw, realScreenH = rh) != null
                 }
-                match != null
-            } else {
-                false
+                if (!freeStillVisible && TemplateStorage.templatesOf(TemplateKind.WHEEL).isNotEmpty()) {
+                    wheelStillVisible = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.70f, realScreenW = rw, realScreenH = rh) != null
+                }
+                bmp.recycle()
             }
 
-            if (!freeStillVisible && (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())) {
-                val hitX = tryVisionCloseAndTap("Reklam başlangıç X", allowBottomLeftArrow = false)
-                if (hitX) {
-                    adSessionStartedAtMs = now
+            if (!freeStillVisible && !wheelStillVisible) {
+                if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
+                    val hitX = tryVisionCloseAndTap("Oyun içi reklam X", allowBottomLeftArrow = false)
+                    if (hitX) {
+                        adSessionStartedAtMs = now
+                        return
+                    }
+                }
+                // Ekranda ne Çark ne ÜCRETSİZ var → muhtemelen oyun içi video/playable reklam oynuyor!
+                // Reklam üstüne tıklayıp Play Store açmamak için 12 deneme (~11 sn) boyunca sadece X tara.
+                val hasGameTemplates = TemplateStorage.templatesOf(TemplateKind.FREE).isNotEmpty() ||
+                    TemplateStorage.templatesOf(TemplateKind.WHEEL).isNotEmpty()
+                if (hasGameTemplates && freeRetriesWithoutAd < 12) {
+                    freeRetriesWithoutAd++
+                    _currentStepLabel.value = "Reklam X bekleniyor"
+                    nextLoopActionAtMs = now + 900L
                     return
                 }
             }
+
+            if (wheelStillVisible) {
+                freeRetriesWithoutAd = 0
+                loopStep = AutoLoopStep.CLICK_WHEEL
+                _currentStepLabel.value = AutoLoopStep.CLICK_WHEEL.label
+                nextLoopActionAtMs = now + 500L
+                return
+            }
+
             freeRetriesWithoutAd++
             if (freeRetriesWithoutAd >= 2) {
                 freeRetriesWithoutAd = 0
@@ -561,9 +584,13 @@ class AutoAdCloserService : AccessibilityService() {
             }
         }
 
-        // 2) Gerçek ekran görüntüsü → Kırpılmış X veya Oto-X (Play Store sol-üst ok yok!)
+        // 2) Gerçek ekran görüntüsü → Kırpılmış X veya Play Store orta-kart sağ üst X (sol-üst ok yok!)
         if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
-            val visionHit = tryVisionCloseAndTap("Play Store görsel", allowBottomLeftArrow = false)
+            val visionHit = tryVisionCloseAndTap(
+                contextLabel = "Play Store görsel",
+                allowBottomLeftArrow = false,
+                searchCenterPopupX = true
+            )
             if (visionHit) {
                 popupDismissAttempts++
                 lastActionAtMs = now
@@ -571,13 +598,13 @@ class AutoAdCloserService : AccessibilityService() {
             }
         }
 
-        // 3) Geri tuşu
-        if (popupDismissAttempts < 2) {
+        // 3) Geri tuşu (Play Store mini penceresi kapanana kadar en fazla 4 deneme)
+        if (popupDismissAttempts < 4) {
             popupDismissAttempts++
             lastActionAtMs = now
             val backed = runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
             if (backed) {
-                pushLog("Play Store → GLOBAL_ACTION_BACK")
+                pushLog("Play Store → GLOBAL_ACTION_BACK ($popupDismissAttempts/4)")
                 _lastStatus.value = "Play Store kapatılıyor (Geri)…"
                 return
             }
@@ -678,7 +705,8 @@ class AutoAdCloserService : AccessibilityService() {
 
     private suspend fun tryVisionCloseAndTap(
         contextLabel: String,
-        allowBottomLeftArrow: Boolean
+        allowBottomLeftArrow: Boolean,
+        searchCenterPopupX: Boolean = false
     ): Boolean {
         val now = System.currentTimeMillis()
         val minCooldown = if (ScreenCaptureService.isCapturing.value) 550L else VISION_ACTION_COOLDOWN_MS
@@ -690,7 +718,8 @@ class AutoAdCloserService : AccessibilityService() {
             allowAutoX = _autoVisionX.value,
             realScreenW = rw,
             realScreenH = rh,
-            allowBottomLeftArrow = allowBottomLeftArrow
+            allowBottomLeftArrow = allowBottomLeftArrow,
+            searchCenterPopupX = searchCenterPopupX
         )
         bmp.recycle()
         if (match != null) {

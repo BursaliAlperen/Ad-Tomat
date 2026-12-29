@@ -152,6 +152,17 @@ class RealAutoFlowTest {
             )
         )
         assertTrue(detector.isConfirmedInAppAdOverlay(googleEndCard, 1340, 800))
+
+        val playableAd = UiNode(
+            id = "root",
+            className = "FrameLayout",
+            bounds = NodeRect(0, 0, 1340, 800),
+            children = listOf(
+                UiNode("c1", "Button", text = "Yükleyin", bounds = NodeRect(890, 660, 1080, 760)),
+                UiNode("d1", "TextView", text = "Contains optional in-app purchases", bounds = NodeRect(240, 720, 900, 780))
+            )
+        )
+        assertTrue(detector.isConfirmedInAppAdOverlay(playableAd, 1340, 800))
     }
 
     @Test

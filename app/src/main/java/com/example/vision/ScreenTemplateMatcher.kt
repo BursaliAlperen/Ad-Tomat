@@ -338,9 +338,10 @@ object ScreenTemplateMatcher {
         val minDim = min(w, h)
         // Köşe X ikonu tipik olarak kısa kenarın %2.8..%6.5 büyüklüğündedir
         val candidateRadii = linkedSetOf(
-            (minDim * 0.018f).toInt().coerceAtLeast(5),
-            (minDim * 0.026f).toInt().coerceAtLeast(7),
-            (minDim * 0.036f).toInt().coerceAtLeast(9)
+            (minDim * 0.014f).toInt().coerceAtLeast(5),
+            (minDim * 0.018f).toInt().coerceAtLeast(6),
+            (minDim * 0.026f).toInt().coerceAtLeast(8),
+            (minDim * 0.036f).toInt().coerceAtLeast(10)
         ).toList()
 
         for ((regionIndex, reg) in regions.withIndex()) {
@@ -409,6 +410,53 @@ object ScreenTemplateMatcher {
             }
         }
         return null
+    }
+
+    /**
+     * Google Play Store mini penceresi gibi ekran ortasında açılan dialog kartının
+     * sağ üst bölgesindeki "X" ikonunu (ör: tabletlerde x≈0.74, y≈0.26) bulur.
+     */
+    fun findCenterPopupCloseX(screen: PixelBuffer): MatchResult? {
+        val w = screen.width
+        val h = screen.height
+        if (w < 80 || h < 80) return null
+
+        val rLeft = (w * 0.56f).toInt().coerceIn(0, w - 1)
+        val rRight = (w * 0.90f).toInt().coerceIn(rLeft + 1, w)
+        val rTop = (h * 0.14f).toInt().coerceIn(0, h - 1)
+        val rBottom = (h * 0.44f).toInt().coerceIn(rTop + 1, h)
+        val minDim = min(w, h)
+        val candidateRadii = linkedSetOf(
+            (minDim * 0.013f).toInt().coerceAtLeast(5),
+            (minDim * 0.018f).toInt().coerceAtLeast(7),
+            (minDim * 0.024f).toInt().coerceAtLeast(9),
+            (minDim * 0.032f).toInt().coerceAtLeast(11)
+        ).toList()
+
+        var best: MatchResult? = null
+        for (radius in candidateRadii) {
+            val step = max(2, radius / 3)
+            var cy = rTop + radius + 2
+            while (cy < rBottom - radius - 2) {
+                var cx = rLeft + radius + 2
+                while (cx < rRight - radius - 2) {
+                    val score = scoreCrossGlyph(screen, cx, cy, radius)
+                    if (score >= 0.76f && (best == null || score > best.score)) {
+                        best = MatchResult(
+                            x = cx,
+                            y = cy,
+                            width = radius * 2,
+                            height = radius * 2,
+                            score = score,
+                            label = "Popup-X (Play)"
+                        )
+                    }
+                    cx += step
+                }
+                cy += step
+            }
+        }
+        return best
     }
 
     private fun scoreLeftArrowGlyph(screen: PixelBuffer, cx: Int, cy: Int, r: Int): Float {
@@ -523,16 +571,26 @@ object ScreenTemplateMatcher {
         // İki çapraz çizginin de gerçekten var olması şart! (tek çizgi "/" veya "\" elenir)
         if (d1Ratio < 0.72f || d2Ratio < 0.72f) return 0f
 
-        // Çapraz uçların ötesindeki köşegen dışı arka planı kontrol et (dolu beyaz/siyah kareyi ele!)
+        // Çapraz uçların ötesindeki köşegen dışı arka planı kontrol et:
+        // Düz arka plan (maxOuterDiff <= 48) VEYA simetrik dairesel rozet (ör: beyaz daire içinde koyu X).
         val outerGap = (radius * 0.96f).toInt().coerceAtLeast(gapDist + 1)
         if (cx - outerGap < 0 || cx + outerGap >= w || cy - outerGap < 0 || cy + outerGap >= h) {
             return 0f
         }
-        val oTop = abs(px(cx, cy - outerGap) - bgMean)
-        val oBot = abs(px(cx, cy + outerGap) - bgMean)
-        val oLeft = abs(px(cx - outerGap, cy) - bgMean)
-        val oRight = abs(px(cx + outerGap, cy) - bgMean)
-        if (max(max(oTop, oBot), max(oLeft, oRight)) > 48f) return 0f
+        val oTop = px(cx, cy - outerGap) - bgMean
+        val oBot = px(cx, cy + outerGap) - bgMean
+        val oLeft = px(cx - outerGap, cy) - bgMean
+        val oRight = px(cx + outerGap, cy) - bgMean
+        val maxOuterDiff = max(max(abs(oTop), abs(oBot)), max(abs(oLeft), abs(oRight)))
+        val oMean = (oTop + oBot + oLeft + oRight) * 0.25f
+        val outerSpread = max(
+            max(abs(oTop - oMean), abs(oBot - oMean)),
+            max(abs(oLeft - oMean), abs(oRight - oMean))
+        )
+        val isUniformOuter = maxOuterDiff <= 48f
+        val isCircularBadge = outerSpread <= 60f && gapSpread <= 28f &&
+            (oTop * oBot >= 0f && oLeft * oRight >= 0f)
+        if (!isUniformOuter && !isCircularBadge) return 0f
 
         val contrastStrength = ((d1Sum + d2Sum) / (armCount * 2f) / 110f).coerceIn(0f, 1f)
         val symmetry = 1f - abs(d1Ratio - d2Ratio)

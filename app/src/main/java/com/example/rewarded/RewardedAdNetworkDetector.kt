@@ -107,20 +107,30 @@ class RewardedAdNetworkDetector {
         if (rootArea < (screenArea * 70L) / 100L) return false
 
         val texts = collectAllText(root).map(AdTextPatterns::normalize)
+        val hasGameWheelCue = texts.any { t ->
+            t.contains("sansli cark") ||
+                t.contains("odul kaydi") ||
+                t.contains("buyuk odul") ||
+                t.contains("ucretsiz") ||
+                t.contains("cikilsin mi") ||
+                t.contains("lobiden ayrilacaksiniz")
+        }
+        if (hasGameWheelCue) return false
+
         val hasAdFooter = texts.any { t ->
             AdTextPatterns.BANNER_FOOTER_PATTERNS.any { t.contains(AdTextPatterns.normalize(it)) }
         }
-        if (!hasAdFooter) return false
-
-        val hasStoreCtaOrExplicitClose = texts.any { t ->
+        val hasStoreCta = texts.any { t ->
             t.contains("yukleyin") ||
                 t.contains("install") ||
+                t.contains("in-app purchases") ||
+                t.contains("applovin") ||
                 t.contains("reklami kapat") ||
                 t.contains("reklami atla") ||
                 t.contains("skip ad") ||
                 t.contains("close ad")
         }
-        return hasStoreCtaOrExplicitClose
+        return (hasAdFooter && hasStoreCta) || hasStoreCta
     }
 
     fun assessWindow(

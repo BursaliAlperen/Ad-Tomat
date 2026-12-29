@@ -228,4 +228,67 @@ class VisionMatcherTest {
             ScreenTemplateMatcher.findAutoCloseXInCorners(PixelBuffer(w, h, arr), allowBottomLeftArrow = true)
         )
     }
+
+    @Test
+    fun `findCenterPopupCloseX detects Google Play mini-sheet X at tablet coordinates`() {
+        val w = 768
+        val h = 458
+        // Dark scrim background with centered white Play Store card
+        val arr = IntArray(w * h) { 0xFF141414.toInt() }
+        for (y in 96 until h) {
+            for (x in 176 until 592) {
+                arr[y * w + x] = 0xFFFFFFFF.toInt()
+            }
+        }
+        // Dark grey X at (0.744, 0.260) -> (571, 119), radius ~7px
+        val cx = (w * 0.744f).toInt()
+        val cy = (h * 0.260f).toInt()
+        val r = 7
+        for (d in -r..r) {
+            arr[(cy + d) * w + (cx + d)] = 0xFF424242.toInt()
+            arr[(cy + d) * w + (cx + d + 1)] = 0xFF424242.toInt()
+            arr[(cy + d) * w + (cx - d)] = 0xFF424242.toInt()
+            arr[(cy + d) * w + (cx - d + 1)] = 0xFF424242.toInt()
+        }
+        val hit = ScreenTemplateMatcher.findCenterPopupCloseX(PixelBuffer(w, h, arr))
+        assertNotNull("Expected centered Google Play sheet X to be detected", hit)
+        assertTrue("Expected X near $cx, got ${hit!!.x}", abs(hit.x - cx) <= 6)
+        assertTrue("Expected Y near $cy, got ${hit.y}", abs(hit.y - cy) <= 6)
+    }
+
+    @Test
+    fun `auto close detector finds dark X inside white circular badge on dark game background`() {
+        val w = 768
+        val h = 458
+        // Dark brown playable ad background (like Lords Mobile playable ad)
+        val arr = IntArray(w * h) { 0xFF4A3520.toInt() }
+        val cx = (w * 0.958f).toInt()
+        val cy = (h * 0.056f).toInt()
+        val circleR = 11
+        for (y in (cy - circleR)..(cy + circleR)) {
+            for (x in (cx - circleR)..(cx + circleR)) {
+                if (x in 0 until w && y in 0 until h) {
+                    val dx = x - cx
+                    val dy = y - cy
+                    if (dx * dx + dy * dy <= circleR * circleR) {
+                        arr[y * w + x] = 0xFFFFFFFF.toInt()
+                    }
+                }
+            }
+        }
+        val xr = 6
+        for (d in -xr..xr) {
+            arr[(cy + d) * w + (cx + d)] = 0xFF2B2B2B.toInt()
+            arr[(cy + d) * w + (cx + d + 1)] = 0xFF2B2B2B.toInt()
+            arr[(cy + d) * w + (cx - d)] = 0xFF2B2B2B.toInt()
+            arr[(cy + d) * w + (cx - d + 1)] = 0xFF2B2B2B.toInt()
+        }
+        val hit = ScreenTemplateMatcher.findAutoCloseXInCorners(
+            screen = PixelBuffer(w, h, arr),
+            allowBottomLeftArrow = false
+        )
+        assertNotNull("Expected white-circle dark X badge in top-right corner to be detected", hit)
+        assertTrue("Expected X near $cx, got ${hit!!.x}", abs(hit.x - cx) <= 6)
+        assertTrue("Expected Y near $cy, got ${hit.y}", abs(hit.y - cy) <= 6)
+    }
 }

@@ -108,7 +108,8 @@ object VisionCloseHelper {
         allowAutoX: Boolean,
         realScreenW: Int = fullBitmap.width,
         realScreenH: Int = fullBitmap.height,
-        allowBottomLeftArrow: Boolean = false
+        allowBottomLeftArrow: Boolean = false,
+        searchCenterPopupX: Boolean = false
     ): ScreenShotMatch? {
         val (buf, scales) = downscaleForScan(fullBitmap, realScreenW, realScreenH)
         val (sx, sy) = scales
@@ -124,7 +125,7 @@ object VisionCloseHelper {
                 templateSourceScreenH = tmpl.sourceScreenH,
                 threshold = 0.72f,
                 label = "Kırpılmış X",
-                searchCornersOnly = true
+                searchCornersOnly = !searchCenterPopupX
             ) ?: ScreenTemplateMatcher.findTemplateInScreen(
                 screen = buf,
                 template = tmpl.buffer,
@@ -147,7 +148,20 @@ object VisionCloseHelper {
             )
         }
 
-        // 2) Şablon eşleşmediyse otomatik 4-köşe X (ve sadece reklamdaysa sol-alt ← oku) algılayıcısını çalıştır
+        // 2) Şablon eşleşmediyse: Google Play mini penceresi varsa önce kart sağ-üst X'ini ara
+        if (allowAutoX && searchCenterPopupX) {
+            val popupHit = ScreenTemplateMatcher.findCenterPopupCloseX(buf)
+            if (popupHit != null) {
+                return ScreenShotMatch(
+                    tapX = popupHit.x * sx,
+                    tapY = popupHit.y * sy,
+                    score = popupHit.score,
+                    label = popupHit.label
+                )
+            }
+        }
+
+        // 3) Otomatik 4-köşe X (ve sadece reklamdaysa sol-alt ← oku) algılayıcısını çalıştır
         if (allowAutoX) {
             val autoHit = ScreenTemplateMatcher.findAutoCloseXInCorners(
                 screen = buf,
