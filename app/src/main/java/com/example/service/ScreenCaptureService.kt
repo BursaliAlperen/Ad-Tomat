@@ -289,6 +289,7 @@ class ScreenCaptureService : Service() {
         private const val CHANNEL_ID = "screen_scan_channel"
         private const val NOTIF_ID = 4107
         private const val FRAME_THROTTLE_MS = 380L
+        private const val MAX_FRAME_AGE_MS = 900L
 
         private val _isCapturing = MutableStateFlow(false)
         val isCapturing: StateFlow<Boolean> = _isCapturing.asStateFlow()
@@ -325,7 +326,7 @@ class ScreenCaptureService : Service() {
             synchronized(frameLock) {
                 val bmp = latestBitmap ?: return null
                 if (bmp.isRecycled) return null
-                if (System.currentTimeMillis() - latestFrameTimeMs > 2_500L) return null
+                if (System.currentTimeMillis() - latestFrameTimeMs > MAX_FRAME_AGE_MS) return null
                 val copy = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return null
                 return Triple(copy, latestRealW.coerceAtLeast(bmp.width), latestRealH.coerceAtLeast(bmp.height))
             }
