@@ -84,7 +84,7 @@
     <string name="auto_wheel_free_title">Oto Çark → Ücretsiz Döngüsü</string>
     <string name="auto_wheel_free_desc">Oyun açılınca sağ üstteki çarka, ardından yeşil ÜCRETSİZ butonuna oto basar.</string>
     <string name="auto_vision_x_title">Otomatik Görsel X Algılama</string>
-    <string name="auto_vision_x_desc">Erişilebilirlik düğümü olmasa bile ekran görüntüsü alıp 4 köşedeki X / × şeklini bulup tıklar.</string>
+    <string name="auto_vision_x_desc">Erişilebilirlik düğümü olmasa bile ekran görüntüsü alıp ekranın herhangi bir yerindeki X / × şeklini bulup tıklar.</string>
     <string name="tap_points_title">Hedef Konumlar (1 Çark / 2 Ücretsiz)</string>
     <string name="tap_points_desc">Şablon kırpmadıysanız bu koordinatlar kullanılır. Oyun üstünde sürükleyerek ayarlayabilirsiniz.</string>
     <string name="btn_calibrate_points">Hedefleri Ayarla</string>

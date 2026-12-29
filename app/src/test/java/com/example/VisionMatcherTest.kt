@@ -314,4 +314,121 @@ class VisionMatcherTest {
             ScreenTemplateMatcher.findAutoCloseXInCorners(PixelBuffer(w, h, arr), allowBottomLeftArrow = false)
         )
     }
+
+    @Test
+    fun `findAutoCloseXAnywhere detects X button placed in the center of the screen`() {
+        val w = 768
+        val h = 458
+        val arr = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        // Place a crisp dark grey X near the middle of the screen (NOT in corners or Play Store popup zone)
+        val targetX = 385
+        val targetY = 239
+        drawX(arr, w, targetX, targetY, radius = 8, color = 0xFF333333.toInt(), thickness = 2)
+
+        val buf = PixelBuffer(w, h, arr)
+        assertNull(
+            "Corner-only scanner should not find a center X",
+            ScreenTemplateMatcher.findAutoCloseXInCorners(buf)
+        )
+        val hit = ScreenTemplateMatcher.findAutoCloseXAnywhere(buf)
+        assertNotNull("Full-screen X scanner must find X anywhere on screen", hit)
+        assertTrue("Expected X near $targetX, got ${hit!!.x}", abs(hit.x - targetX) <= 3)
+        assertTrue("Expected Y near $targetY, got ${hit.y}", abs(hit.y - targetY) <= 3)
+        assertTrue(hit.label.contains("Tüm Ekran"))
+    }
+
+    @Test
+    fun `findAutoCloseXAnywhere ignores center plus sign and solid square`() {
+        val w = 768
+        val h = 458
+        val arr = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        // Draw dark "+" in center
+        val px = 380
+        val py = 220
+        for (d in -8..8) {
+            arr[py * w + (px + d)] = 0xFF222222.toInt()
+            arr[(py + d) * w + px] = 0xFF222222.toInt()
+        }
+        // Draw solid square next to it
+        for (y in 210..230) for (x in 430..450) arr[y * w + x] = 0xFF222222.toInt()
+
+        assertNull(
+            "Center plus sign and solid square must NOT trigger full-screen auto-X",
+            ScreenTemplateMatcher.findAutoCloseXAnywhere(PixelBuffer(w, h, arr))
+        )
+    }
+
+    @Test
+    fun `findTemplateInScreen with allowMultiScale recovers legacy 160px downscaled X crop`() {
+        // Simulate a 2560x1600 tablet screen scaled down to 768x480 for scanning (0.30x)
+        val sw = 768
+        val sh = 480
+        val screenArr = IntArray(sw * sh) { 0xFFFFFFFF.toInt() }
+        // Suppose on the 2560x1600 screen, the user cropped a 300x300 area containing a dark X
+        // On the 768x480 scan buffer, that crop is 90x90 pixels!
+        val trueSize = 90
+        val cx = 360
+        val cy = 280
+        // Draw dark backdrop with a crisp white circular X badge (matches real ad X buttons!)
+        val leftX = cx - trueSize / 2
+        val topY = cy - trueSize / 2
+        for (y in topY until topY + trueSize) {
+            for (x in leftX until leftX + trueSize) {
+                screenArr[y * sw + x] = 0xFF1F2430.toInt()
+            }
+        }
+        val badgeR = 30
+        for (y in (cy - badgeR)..(cy + badgeR)) {
+            for (x in (cx - badgeR)..(cx + badgeR)) {
+                val dx = x - cx
+                val dy = y - cy
+                if (dx * dx + dy * dy <= badgeR * badgeR) {
+                    screenArr[y * sw + x] = 0xFFFFFFFF.toInt()
+                }
+            }
+        }
+        drawX(screenArr, sw, cx, cy, radius = 15, color = 0xFF2B2B2B.toInt(), thickness = 4)
+
+        // Extract exact 90x90 crop from screen, then resize it to 160x160 to simulate the legacy bug
+        // where saveCroppedTemplate saved a 160x160 image alongside unscaled 2560x1600 source dims!
+        val trueCropArr = IntArray(trueSize * trueSize)
+        for (y in 0 until trueSize) {
+            for (x in 0 until trueSize) {
+                trueCropArr[y * trueSize + x] = screenArr[(topY + y) * sw + (leftX + x)]
+            }
+        }
+        val legacyTemplate160 = ScreenTemplateMatcher.resizeBilinear(
+            PixelBuffer(trueSize, trueSize, trueCropArr),
+            newW = 160,
+            newH = 160
+        )
+
+        // Without multi-scale: template shrinks to 160*(768/2560)=48px instead of 90px -> fails!
+        val withoutMulti = ScreenTemplateMatcher.findTemplateInScreen(
+            screen = PixelBuffer(sw, sh, screenArr),
+            template = legacyTemplate160,
+            templateSourceScreenW = 2560,
+            templateSourceScreenH = 1600,
+            threshold = 0.72f,
+            label = "3 X / Kapat",
+            searchCornersOnly = false,
+            allowMultiScale = false
+        )
+        assertNull("Legacy 160px crop should fail without multi-scale recovery", withoutMulti)
+
+        // With multi-scale: recovers the 90px size (1.90x * 48px ≈ 91px) and finds it anywhere on screen!
+        val withMulti = ScreenTemplateMatcher.findTemplateInScreen(
+            screen = PixelBuffer(sw, sh, screenArr),
+            template = legacyTemplate160,
+            templateSourceScreenW = 2560,
+            templateSourceScreenH = 1600,
+            threshold = 0.72f,
+            label = "3 X / Kapat",
+            searchCornersOnly = false,
+            allowMultiScale = true
+        )
+        assertNotNull("Legacy 160px crop MUST match with allowMultiScale=true", withMulti)
+        assertTrue("Expected X near $cx, got ${withMulti!!.x}", abs(withMulti.x - cx) <= 6)
+        assertTrue("Expected Y near $cy, got ${withMulti.y}", abs(withMulti.y - cy) <= 6)
+    }
 }

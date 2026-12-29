@@ -107,7 +107,7 @@ class PixelBuffer(
 /**
  * Gerçek ekran görüntüsü (AccessibilityService.takeScreenshot) üzerinde:
  * 1) Kullanıcının kırptığı şablonları (Çark, Ücretsiz, X) hızlı NCC + renk benzerliği ile bulur.
- * 2) Şablon olmadan da 4 köşedeki yüksek kontrastlı X / × / ✕ şekillerini otomatik tespit eder.
+ * 2) Şablon olmadan da ekranın herhangi bir yerindeki yüksek kontrastlı X / × / ✕ şekillerini otomatik tespit eder.
  */
 object ScreenTemplateMatcher {
 
@@ -121,25 +121,28 @@ object ScreenTemplateMatcher {
         templateSourceScreenH: Int,
         threshold: Float = 0.76f,
         label: String = "Şablon",
-        searchCornersOnly: Boolean = false
+        searchCornersOnly: Boolean = false,
+        allowMultiScale: Boolean = false
     ): MatchResult? {
         if (screen.width < 16 || screen.height < 16 || template.width < 6 || template.height < 6) {
             return null
         }
 
-        // Şablonu ekran ölçeğine göre ayarla (ör: 2560x1600'den kırpılan görsel 640x400 taramada 1/4 olur)
-        val scaleX = if (templateSourceScreenW > 0) screen.width.toFloat() / templateSourceScreenW.toFloat() else 1f
-        val scaleY = if (templateSourceScreenH > 0) screen.height.toFloat() / templateSourceScreenH.toFloat() else 1f
-        val expectedTw = (template.width * scaleX).toInt().coerceIn(8, screen.width - 2)
-        val expectedTh = (template.height * scaleY).toInt().coerceIn(8, screen.height - 2)
+        // Şablonu ekran ölçeğine göre ayarla
+        val baseScaleX = if (templateSourceScreenW > 0) screen.width.toFloat() / templateSourceScreenW.toFloat() else 1f
+        val baseScaleY = if (templateSourceScreenH > 0) screen.height.toFloat() / templateSourceScreenH.toFloat() else 1f
 
-        val resizedTemplate = if (expectedTw == template.width && expectedTh == template.height) {
-            template
+        val scaleMultipliers = if (allowMultiScale) {
+            val isLegacyMaxSide = max(template.width, template.height) == 160
+            if (isLegacyMaxSide) {
+                listOf(1.0f, 1.45f, 1.90f, 2.35f, 0.80f)
+            } else {
+                listOf(1.0f, 0.80f, 1.25f)
+            }
         } else {
-            resizeNearest(template, expectedTw, expectedTh)
+            listOf(1.0f)
         }
 
-        // Küçük şablonlar veya X butonları için köşe araması çok daha hızlı ve güvenlidir
         val regions = if (searchCornersOnly) {
             cornerRegions(screen.width, screen.height, xFrac = 0.30f, yFrac = 0.32f)
         } else {
@@ -147,16 +150,29 @@ object ScreenTemplateMatcher {
         }
 
         var best: MatchResult? = null
-        for (reg in regions) {
-            val hit = findTemplate(
-                screen = screen,
-                template = resizedTemplate,
-                region = reg,
-                threshold = threshold,
-                label = label
-            )
-            if (hit != null && (best == null || hit.score > best.score)) {
-                best = hit
+        for (mult in scaleMultipliers) {
+            val expectedTw = (template.width * baseScaleX * mult).toInt()
+            val expectedTh = (template.height * baseScaleY * mult).toInt()
+            if (expectedTw < 8 || expectedTh < 8 || expectedTw >= screen.width - 2 || expectedTh >= screen.height - 2) {
+                continue
+            }
+            val resizedTemplate = if (expectedTw == template.width && expectedTh == template.height) {
+                template
+            } else {
+                resizeBilinear(template, expectedTw, expectedTh)
+            }
+            for (reg in regions) {
+                val hit = findTemplate(
+                    screen = screen,
+                    template = resizedTemplate,
+                    region = reg,
+                    threshold = threshold,
+                    label = label
+                )
+                if (hit != null && (best == null || hit.score > best.score)) {
+                    best = hit
+                    if (best.score >= 0.92f) return best
+                }
             }
         }
         return best
@@ -271,7 +287,8 @@ object ScreenTemplateMatcher {
             return ncc - colorPenalty * 0.45f
         }
 
-        val coarseStep = max(2, min(tw, th) / 8).coerceAtMost(6)
+        // İnce X çizgilerinin kaba adımda atlanmaması için coarseStep en fazla 3 piksel
+        val coarseStep = max(1, min(tw, th) / 10).coerceAtMost(3)
         var bestScore = -1f
         var bestX = minX
         var bestY = minY
@@ -461,6 +478,89 @@ object ScreenTemplateMatcher {
         return best
     }
 
+    /**
+     * Şablon eşleşmediğinde ve köşelerde bulunamadığında EKRANIN HERHANGİ bir yerindeki
+     * (orta, kenar, üst-orta, alt-orta dahil) yüksek kontrastlı X / × / ✕ kapatma butonunu bulur.
+     * Yanlış tıklamayı önlemek için sıkı eşik (0.88f) ve birebir merkez kontrast ön elemesi kullanır.
+     */
+    fun findAutoCloseXAnywhere(screen: PixelBuffer): MatchResult? {
+        val w = screen.width
+        val h = screen.height
+        if (w < 80 || h < 80) return null
+
+        val luma = screen.luma
+        val minDim = min(w, h)
+        val candidateRadii = linkedSetOf(
+            4,
+            (minDim * 0.012f).toInt().coerceAtLeast(5),
+            (minDim * 0.017f).toInt().coerceAtLeast(7),
+            (minDim * 0.024f).toInt().coerceAtLeast(10),
+            (minDim * 0.032f).toInt().coerceAtLeast(13)
+        ).toList()
+
+        var best: MatchResult? = null
+        for (radius in candidateRadii) {
+            val g1 = max(2, (radius * 0.65f + 0.5f).toInt())
+            val g2 = max(g1 + 1, (radius * 0.92f + 0.5f).toInt())
+            val margin = max(radius, g2) + 1
+            if (margin * 2 >= w || margin * 2 >= h) continue
+            val step = if (radius <= 6) 1 else 2
+
+            var cy = margin
+            val maxY = h - margin
+            val maxX = w - margin
+            while (cy < maxY) {
+                val rowMid = cy * w
+                val rowTop = (cy - g1) * w
+                val rowBot = (cy + g1) * w
+                var cx = margin
+                while (cx < maxX) {
+                    val bgInner = (luma[rowTop + cx] + luma[rowBot + cx] +
+                        luma[rowMid + cx - g1] + luma[rowMid + cx + g1]) * 0.25f
+                    if (abs(luma[rowMid + cx] - bgInner) >= 38f) {
+                        val score = scoreCrossGlyph(screen, cx, cy, radius)
+                        if (score >= 0.72f) {
+                            var localBestScore = score
+                            var localBestX = cx
+                            var localBestY = cy
+                            if (step > 1) {
+                                for (dy in -1..1) {
+                                    val ry = cy + dy
+                                    if (ry < margin || ry >= maxY) continue
+                                    for (dx in -1..1) {
+                                        if (dx == 0 && dy == 0) continue
+                                        val rx = cx + dx
+                                        if (rx < margin || rx >= maxX) continue
+                                        val rs = scoreCrossGlyph(screen, rx, ry, radius)
+                                        if (rs > localBestScore) {
+                                            localBestScore = rs
+                                            localBestX = rx
+                                            localBestY = ry
+                                        }
+                                    }
+                                }
+                            }
+                            if (localBestScore >= 0.88f && (best == null || localBestScore > best.score)) {
+                                best = MatchResult(
+                                    x = localBestX,
+                                    y = localBestY,
+                                    width = radius * 2,
+                                    height = radius * 2,
+                                    score = localBestScore,
+                                    label = "Oto-X (Tüm Ekran)"
+                                )
+                                if (best.score >= 0.96f) return best
+                            }
+                        }
+                    }
+                    cx += step
+                }
+                cy += step
+            }
+        }
+        return best
+    }
+
     private fun scoreLeftArrowGlyph(screen: PixelBuffer, cx: Int, cy: Int, r: Int): Float {
         val w = screen.width
         val h = screen.height
@@ -618,6 +718,45 @@ object ScreenTemplateMatcher {
             for (x in 0 until newW) {
                 val sx = (x * src.width) / newW
                 out[y * newW + x] = src.argb[sy * src.width + sx]
+            }
+        }
+        return PixelBuffer(newW, newH, out)
+    }
+
+    /**
+     * İnce X çizgilerinin küçültülürken kaybolmaması için çift doğrusal (bilinear) ölçekleme.
+     */
+    fun resizeBilinear(src: PixelBuffer, newW: Int, newH: Int): PixelBuffer {
+        if (newW == src.width && newH == src.height) return src
+        val out = IntArray(newW * newH)
+        val xRatio = if (newW > 1) (src.width - 1).toFloat() / (newW - 1).toFloat() else 0f
+        val yRatio = if (newH > 1) (src.height - 1).toFloat() / (newH - 1).toFloat() else 0f
+        for (y in 0 until newH) {
+            val gy = y * yRatio
+            val y0 = gy.toInt().coerceIn(0, src.height - 1)
+            val y1 = (y0 + 1).coerceAtMost(src.height - 1)
+            val dy = gy - y0
+            for (x in 0 until newW) {
+                val gx = x * xRatio
+                val x0 = gx.toInt().coerceIn(0, src.width - 1)
+                val x1 = (x0 + 1).coerceAtMost(src.width - 1)
+                val dx = gx - x0
+
+                val c00 = src.argb[y0 * src.width + x0]
+                val c10 = src.argb[y0 * src.width + x1]
+                val c01 = src.argb[y1 * src.width + x0]
+                val c11 = src.argb[y1 * src.width + x1]
+
+                val w00 = (1f - dx) * (1f - dy)
+                val w10 = dx * (1f - dy)
+                val w01 = (1f - dx) * dy
+                val w11 = dx * dy
+
+                val a = (((c00 ushr 24) and 0xFF) * w00 + ((c10 ushr 24) and 0xFF) * w10 + ((c01 ushr 24) and 0xFF) * w01 + ((c11 ushr 24) and 0xFF) * w11).toInt().coerceIn(0, 255)
+                val r = (((c00 ushr 16) and 0xFF) * w00 + ((c10 ushr 16) and 0xFF) * w10 + ((c01 ushr 16) and 0xFF) * w01 + ((c11 ushr 16) and 0xFF) * w11).toInt().coerceIn(0, 255)
+                val g = (((c00 ushr 8) and 0xFF) * w00 + ((c10 ushr 8) and 0xFF) * w10 + ((c01 ushr 8) and 0xFF) * w01 + ((c11 ushr 8) and 0xFF) * w11).toInt().coerceIn(0, 255)
+                val b = ((c00 and 0xFF) * w00 + (c10 and 0xFF) * w10 + (c01 and 0xFF) * w01 + (c11 and 0xFF) * w11).toInt().coerceIn(0, 255)
+                out[y * newW + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
             }
         }
         return PixelBuffer(newW, newH, out)

@@ -114,7 +114,7 @@ object VisionCloseHelper {
         val (buf, scales) = downscaleForScan(fullBitmap, realScreenW, realScreenH)
         val (sx, sy) = scales
 
-        // 1) Önce kullanıcının kırptığı X / Kapat şablonlarını dene (en yüksek güven)
+        // 1) Önce kullanıcının kırptığı X / Kapat şablonlarını TÜM EKRANDA ve çoklu ölçekte dene
         val savedX = TemplateStorage.templatesOf(TemplateKind.CLOSE_X)
         var best: MatchResult? = null
         for (tmpl in savedX) {
@@ -125,15 +125,8 @@ object VisionCloseHelper {
                 templateSourceScreenH = tmpl.sourceScreenH,
                 threshold = 0.72f,
                 label = "Kırpılmış X",
-                searchCornersOnly = !searchCenterPopupX
-            ) ?: ScreenTemplateMatcher.findTemplateInScreen(
-                screen = buf,
-                template = tmpl.buffer,
-                templateSourceScreenW = tmpl.sourceScreenW,
-                templateSourceScreenH = tmpl.sourceScreenH,
-                threshold = 0.78f,
-                label = "Kırpılmış X",
-                searchCornersOnly = false
+                searchCornersOnly = false,
+                allowMultiScale = true
             )
             if (hit != null && (best == null || hit.score > best.score)) {
                 best = hit
@@ -161,18 +154,29 @@ object VisionCloseHelper {
             }
         }
 
-        // 3) Otomatik 4-köşe X (ve sadece reklamdaysa sol-alt ← oku) algılayıcısını çalıştır
+        // 3) Köşelerde hızlı otomatik X (ve sadece reklamdaysa sol-alt ← oku)
         if (allowAutoX) {
-            val autoHit = ScreenTemplateMatcher.findAutoCloseXInCorners(
+            val cornerHit = ScreenTemplateMatcher.findAutoCloseXInCorners(
                 screen = buf,
                 allowBottomLeftArrow = allowBottomLeftArrow
             )
-            if (autoHit != null) {
+            if (cornerHit != null) {
                 return ScreenShotMatch(
-                    tapX = autoHit.x * sx,
-                    tapY = autoHit.y * sy,
-                    score = autoHit.score,
-                    label = autoHit.label
+                    tapX = cornerHit.x * sx,
+                    tapY = cornerHit.y * sy,
+                    score = cornerHit.score,
+                    label = cornerHit.label
+                )
+            }
+
+            // 4) Köşede yoksa EKRANIN HERHANGİ bir yerindeki net X butonunu bul!
+            val anywhereHit = ScreenTemplateMatcher.findAutoCloseXAnywhere(buf)
+            if (anywhereHit != null) {
+                return ScreenShotMatch(
+                    tapX = anywhereHit.x * sx,
+                    tapY = anywhereHit.y * sy,
+                    score = anywhereHit.score,
+                    label = anywhereHit.label
                 )
             }
         }

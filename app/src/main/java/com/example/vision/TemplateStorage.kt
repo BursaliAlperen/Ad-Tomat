@@ -136,12 +136,13 @@ object TemplateStorage {
         val outFile = File(dir, "$id.png")
 
         val maxSide = 160
-        val toSave = if (maxOf(croppedBitmap.width, croppedBitmap.height) > maxSide) {
-            val scale = maxSide.toFloat() / maxOf(croppedBitmap.width, croppedBitmap.height).toFloat()
+        val longest = maxOf(croppedBitmap.width, croppedBitmap.height)
+        val downscale = if (longest > maxSide) maxSide.toFloat() / longest.toFloat() else 1f
+        val toSave = if (downscale < 1f) {
             Bitmap.createScaledBitmap(
                 croppedBitmap,
-                (croppedBitmap.width * scale).toInt().coerceAtLeast(16),
-                (croppedBitmap.height * scale).toInt().coerceAtLeast(16),
+                (croppedBitmap.width * downscale).toInt().coerceAtLeast(16),
+                (croppedBitmap.height * downscale).toInt().coerceAtLeast(16),
                 true
             )
         } else {
@@ -155,10 +156,13 @@ object TemplateStorage {
         }.isSuccess
         if (!ok) return null
 
+        val savedSrcW = if (sourceScreenW > 0) (sourceScreenW * downscale).toInt().coerceAtLeast(1) else 0
+        val savedSrcH = if (sourceScreenH > 0) (sourceScreenH * downscale).toInt().coerceAtLeast(1) else 0
+
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
-            .putInt("${id}_sw", sourceScreenW)
-            .putInt("${id}_sh", sourceScreenH)
+            .putInt("${id}_sw", savedSrcW)
+            .putInt("${id}_sh", savedSrcH)
             .apply()
 
         reload(context)
