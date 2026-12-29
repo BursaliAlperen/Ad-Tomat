@@ -474,8 +474,8 @@ object ScreenTemplateMatcher {
             while (cy < rBottom - radius - 1) {
                 var cx = rLeft + radius + 1
                 while (cx < rRight - radius - 1) {
-                    val score = scoreCrossGlyph(screen, cx, cy, radius)
-                    if (score >= 0.84f && (best == null || score > best.score)) {
+                    val score = scorePopupCrossGlyph(screen, cx, cy, radius)
+                    if (score >= 0.68f && (best == null || score > best.score)) {
                         best = MatchResult(
                             x = cx,
                             y = cy,
@@ -616,6 +616,50 @@ object ScreenTemplateMatcher {
         if (rightEmptyUp > 30f || rightEmptyDn > 30f) return 0f
 
         return ((stemLeft + stemRight + upWing + downWing) / 4f / 110f).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Google Play kartının sağ üstündeki küçük gri X için toleranslı dedektör.
+     * Küçük, anti-aliased ikonlarda katı genel X dedektörünün iç örnekleme noktaları
+     * çizginin üstüne denk gelebildiğinden ayrı değerlendirilir.
+     */
+    private fun scorePopupCrossGlyph(screen: PixelBuffer, cx: Int, cy: Int, r: Int): Float {
+        val w = screen.width
+        val h = screen.height
+        if (r < 3 || cx - r - 1 < 0 || cx + r + 1 >= w ||
+            cy - r - 1 < 0 || cy + r + 1 >= h) return 0f
+        val luma = screen.luma
+        fun px(x: Int, y: Int): Float = luma[y * w + x]
+        fun nearDark(x: Int, y: Int, bg: Float): Boolean {
+            var darkest = 255f
+            for (dy in -1..1) for (dx in -1..1) {
+                darkest = min(darkest, px(x + dx, y + dy))
+            }
+            return bg - darkest >= 34f
+        }
+        val bg = (px(cx-r, cy) + px(cx+r, cy) + px(cx, cy-r) + px(cx, cy+r)) * 0.25f
+        if (bg < 125f) return 0f // Play kartı açık zeminli olmalı
+        val center = bg - px(cx, cy)
+        if (center < 24f) return 0f
+        var diagHits = 0
+        var diagTotal = 0
+        for (k in 1..r) {
+            diagTotal += 4
+            if (nearDark(cx-k, cy-k, bg)) diagHits++
+            if (nearDark(cx+k, cy+k, bg)) diagHits++
+            if (nearDark(cx+k, cy-k, bg)) diagHits++
+            if (nearDark(cx-k, cy+k, bg)) diagHits++
+        }
+        var cardinalDark = 0
+        for (k in (r/2).coerceAtLeast(2)..r) {
+            if (bg - px(cx-k, cy) > 42f) cardinalDark++
+            if (bg - px(cx+k, cy) > 42f) cardinalDark++
+            if (bg - px(cx, cy-k) > 42f) cardinalDark++
+            if (bg - px(cx, cy+k) > 42f) cardinalDark++
+        }
+        val ratio = diagHits.toFloat() / diagTotal.toFloat()
+        if (ratio < 0.62f || cardinalDark > r) return 0f
+        return (0.55f * ratio + 0.45f * (center / 120f).coerceIn(0f, 1f))
     }
 
     /**
