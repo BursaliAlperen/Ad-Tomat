@@ -682,7 +682,11 @@ class AutoAdCloserService : AccessibilityService() {
         if (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()) {
             val visionHit = tryVisionCloseAndTap(
                 contextLabel = "Reklam X öncelikli",
-                allowBottomLeftArrow = pkg !in _selectedPackages.value
+                allowBottomLeftArrow = pkg !in _selectedPackages.value,
+                // Google Play kartı ekranın ortasında açılır; X kartın sağ üstündedir.
+                // Bu tarama reklam penceresinde de açık olmalı, yalnızca redirect
+                // paketinin Accessibility sınıflandırmasına bağlı kalmamalı.
+                searchCenterPopupX = true
             )
             if (visionHit) return
         }
