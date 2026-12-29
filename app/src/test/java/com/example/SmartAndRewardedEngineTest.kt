@@ -241,4 +241,36 @@ class SmartAndRewardedEngineTest {
         val chosen = ctrl.findPrioritizedCloseOrSkipNode(sdkTree, screenWidth = 2400, screenHeight = 1080)
         assertEquals("com.applovin:id/al_skip_button", chosen?.id)
     }
+
+    @Test
+    fun `play store popup closer clicks X and skips adjacent search icon and install button`() {
+        val ctrl = RewardedAdSessionController()
+        val playDialog = UiNode(
+            id = "dialog_root",
+            className = "FrameLayout",
+            bounds = NodeRect(580, 340, 1980, 1540),
+            children = listOf(
+                UiNode("com.android.vending:id/search_btn", "ImageView", contentDescription = "Ara", isClickable = true, bounds = NodeRect(1740, 380, 1820, 460)),
+                UiNode("com.android.vending:id/close_btn", "ImageView", contentDescription = "Kapat", isClickable = true, bounds = NodeRect(1840, 380, 1920, 460)),
+                UiNode("com.android.vending:id/install_btn", "Button", text = "Yükle", isClickable = true, bounds = NodeRect(680, 840, 960, 940))
+            )
+        )
+        val chosen = ctrl.findPopupCloseNode(playDialog)
+        assertNotNull(chosen)
+        assertEquals("com.android.vending:id/close_btn", chosen?.id)
+    }
+
+    @Test
+    fun `standalone corner countdown detects bare 15 timer badge`() {
+        val ctrl = RewardedAdSessionController()
+        val adTree = UiNode(
+            id = "root",
+            className = "FrameLayout",
+            bounds = NodeRect(0, 0, 2560, 1600),
+            children = listOf(
+                UiNode("timer", "TextView", text = "15", isClickable = false, bounds = NodeRect(2460, 28, 2520, 84))
+            )
+        )
+        assertEquals(15, ctrl.findStandaloneCornerCountdown(adTree, 2560, 1600))
+    }
 }

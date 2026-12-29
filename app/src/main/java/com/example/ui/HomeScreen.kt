@@ -23,16 +23,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -67,18 +71,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.service.AutomationTapPoints
 import com.example.service.InstalledAppItem
 import com.example.ui.theme.AmberContainerDark
 import com.example.ui.theme.HeroAccentMint
 import com.example.ui.theme.HeroBackgroundDark
 import com.example.ui.theme.PriorityOneColor
 import com.example.ui.theme.PriorityThreeColor
+import kotlin.math.roundToInt
 
 /**
- * Tek ekranlı sade HOME sayfası:
- * 1. Sadece Ödüllü Reklam Geçici canlı durum + Mobizen tarzı baloncuk başlat/kapat
+ * Tek ekranlı GERÇEK otomasyon HOME sayfası (simülasyon yok):
+ * 1. Canlı adım/sayaçlar, Ekranı Hep Açık Tut, Oyunu Aç & Başlat, Baloncuk Kontrolü
  * 2. Gerekli izinler (Erişilebilirlik + Üstte Gösterme)
- * 3. Cihazdaki gerçek uygulamaları seçme listesi
+ * 3. Otomasyon ayarları (Oto Çark → Ücretsiz + Hedef Konum Kalibrasyonu)
+ * 4. Cihazdaki gerçek oyun/uygulama seçici listesi
  */
 @Composable
 fun HomeScreen(
@@ -87,7 +94,13 @@ fun HomeScreen(
     overlayGranted: Boolean,
     bubbleActive: Boolean,
     autoClickWatchAd: Boolean,
+    autoWheelFreeLoop: Boolean,
+    keepScreenOn: Boolean,
+    tapPoints: AutomationTapPoints,
+    wheelTapCount: Int,
+    freeTapCount: Int,
     skippedCount: Int,
+    currentStepLabel: String,
     liveStatus: String,
     installedApps: List<InstalledAppItem>,
     selectedPackages: Set<String>,
@@ -95,7 +108,12 @@ fun HomeScreen(
     isLoadingApps: Boolean,
     onToggleEngine: (Boolean) -> Unit,
     onToggleBubble: () -> Unit,
+    onLaunchTargetGame: () -> Unit,
     onToggleAutoClickWatchAd: (Boolean) -> Unit,
+    onToggleAutoWheelFreeLoop: (Boolean) -> Unit,
+    onToggleKeepScreenOn: (Boolean) -> Unit,
+    onStartCalibration: () -> Unit,
+    onResetTapPoints: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onSearchChange: (String) -> Unit,
@@ -125,21 +143,178 @@ fun HomeScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. HERO: Sadece Ödüllü Reklam Otomasyonu + Baloncuk Kontrolü
+        // 1. HERO: Gerçek Ödüllü Oto-Tıklayıcı + Canlı Sayaçlar + Oyunu Aç & Başlat
         item(key = "home_hero") {
             HomeHeroCard(
                 engineEnabled = engineEnabled,
                 allPermissionsReady = allPermissionsReady,
                 bubbleActive = bubbleActive,
                 selectedCount = selectedPackages.size,
+                wheelTapCount = wheelTapCount,
+                freeTapCount = freeTapCount,
                 skippedCount = skippedCount,
+                currentStepLabel = currentStepLabel,
                 liveStatus = liveStatus,
                 onToggleEngine = onToggleEngine,
-                onToggleBubble = onToggleBubble
+                onToggleBubble = onToggleBubble,
+                onLaunchTargetGame = onLaunchTargetGame
             )
         }
 
-        // 2. İZİNLER
+        // 2. OTOMASYON & EKRANI HEP AÇIK TUT
+        item(key = "home_automation_controls") {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Otomasyon Ayarları",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+
+                    SettingToggleRow(
+                        icon = Icons.Rounded.WbSunny,
+                        iconTint = PriorityThreeColor,
+                        title = stringResource(R.string.keep_screen_on_title),
+                        subtitle = stringResource(R.string.keep_screen_on_desc),
+                        checked = keepScreenOn,
+                        switchTag = "switch_keep_screen_on",
+                        onCheckedChange = onToggleKeepScreenOn
+                    )
+
+                    SettingToggleRow(
+                        icon = Icons.Rounded.Autorenew,
+                        iconTint = PriorityOneColor,
+                        title = stringResource(R.string.auto_wheel_free_title),
+                        subtitle = stringResource(R.string.auto_wheel_free_desc),
+                        checked = autoWheelFreeLoop,
+                        switchTag = "switch_auto_wheel_free",
+                        onCheckedChange = onToggleAutoWheelFreeLoop
+                    )
+
+                    SettingToggleRow(
+                        icon = Icons.Rounded.SkipNext,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = stringResource(R.string.opt_auto_watch_title),
+                        subtitle = stringResource(R.string.opt_auto_watch_desc),
+                        checked = autoClickWatchAd,
+                        switchTag = "switch_auto_watch_ad",
+                        onCheckedChange = onToggleAutoClickWatchAd
+                    )
+
+                    // Hedef Noktalar Kalibrasyon Kartı (1 Çark / 2 Ücretsiz)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MyLocation,
+                                    contentDescription = null,
+                                    tint = PriorityOneColor,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.tap_points_title),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.tap_points_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Text(
+                                        text = "1 Çark: %${(tapPoints.wheelXRatio * 100).roundToInt()}, %${(tapPoints.wheelYRatio * 100).roundToInt()}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Text(
+                                        text = "2 Ücretsiz: %${(tapPoints.freeXRatio * 100).roundToInt()}, %${(tapPoints.freeYRatio * 100).roundToInt()}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onStartCalibration,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("btn_calibrate_points"),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MyLocation,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.btn_calibrate_points),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onResetTapPoints,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("btn_reset_points"),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_reset_points),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. İZİNLER
         item(key = "home_permissions") {
             Card(
                 shape = RoundedCornerShape(22.dp),
@@ -198,41 +373,11 @@ fun HomeScreen(
                         buttonTag = "btn_perm_overlay",
                         onClick = onOpenOverlaySettings
                     )
-
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text(
-                                    text = stringResource(R.string.opt_auto_watch_title),
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                                Text(
-                                    text = stringResource(R.string.opt_auto_watch_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = autoClickWatchAd,
-                                onCheckedChange = onToggleAutoClickWatchAd,
-                                modifier = Modifier.testTag("switch_auto_watch_ad")
-                            )
-                        }
-                    }
                 }
             }
         }
 
-        // 3. UYGULAMA SEÇİCİ BAŞLIK + ARAMA
+        // 4. UYGULAMA SEÇİCİ BAŞLIK + ARAMA
         item(key = "home_apps_header") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -373,10 +518,14 @@ private fun HomeHeroCard(
     allPermissionsReady: Boolean,
     bubbleActive: Boolean,
     selectedCount: Int,
+    wheelTapCount: Int,
+    freeTapCount: Int,
     skippedCount: Int,
+    currentStepLabel: String,
     liveStatus: String,
     onToggleEngine: (Boolean) -> Unit,
-    onToggleBubble: () -> Unit
+    onToggleBubble: () -> Unit,
+    onLaunchTargetGame: () -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(26.dp),
@@ -408,7 +557,7 @@ private fun HomeHeroCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -453,8 +602,8 @@ private fun HomeHeroCard(
                                 text = when {
                                     !engineEnabled -> "Duraklatıldı"
                                     !allPermissionsReady -> "İzin Bekleniyor"
-                                    selectedCount == 0 -> "Uygulama Seçin"
-                                    else -> "Koruma Hazır"
+                                    selectedCount == 0 -> "Oyun Seçin"
+                                    else -> "Gerçek Oto-Aktif"
                                 },
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = Color.White
@@ -469,6 +618,22 @@ private fun HomeHeroCard(
                     )
                 }
 
+                // Canlı adım rozeti
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = HeroAccentMint.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, HeroAccentMint.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = "${stringResource(R.string.home_live_step_prefix)} $currentStepLabel",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = HeroAccentMint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+
                 Text(
                     text = liveStatus,
                     style = MaterialTheme.typography.bodySmall,
@@ -479,36 +644,69 @@ private fun HomeHeroCard(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     HeroMiniStat(
-                        label = "Seçili",
-                        value = "$selectedCount",
+                        label = stringResource(R.string.stat_wheel_taps),
+                        value = "$wheelTapCount",
                         modifier = Modifier.weight(1f)
                     )
                     HeroMiniStat(
-                        label = "Geçilen Ödüllü",
+                        label = stringResource(R.string.stat_free_taps),
+                        value = "$freeTapCount",
+                        modifier = Modifier.weight(1f)
+                    )
+                    HeroMiniStat(
+                        label = stringResource(R.string.stat_closed_x),
                         value = "$skippedCount",
                         modifier = Modifier.weight(1f)
                     )
                 }
 
                 Button(
-                    onClick = onToggleBubble,
+                    onClick = onLaunchTargetGame,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
-                        .testTag("btn_toggle_bubble"),
+                        .testTag("btn_launch_target_game"),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (bubbleActive) AmberContainerDark else HeroAccentMint,
-                        contentColor = if (bubbleActive) Color.White else HeroBackgroundDark
+                        containerColor = HeroAccentMint,
+                        contentColor = HeroBackgroundDark
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RocketLaunch,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.btn_launch_target_game),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onToggleBubble,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("btn_toggle_bubble"),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (bubbleActive) AmberContainerDark else HeroAccentMint.copy(alpha = 0.55f)
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = if (bubbleActive) Color(0xFFFFD599) else HeroAccentMint
                     )
                 ) {
                     Icon(
                         imageVector = if (bubbleActive) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -517,8 +715,8 @@ private fun HomeHeroCard(
                         } else {
                             stringResource(R.string.btn_start_bubble)
                         },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 
@@ -555,17 +753,74 @@ private fun HeroMiniStat(
         color = Color.White.copy(alpha = 0.08f),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.68f)
+                color = Color.White.copy(alpha = 0.68f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = HeroAccentMint
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    switchTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(iconTint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                modifier = Modifier.testTag(switchTag)
             )
         }
     }

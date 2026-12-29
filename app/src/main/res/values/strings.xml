@@ -77,4 +77,22 @@
     <string name="bubble_closed_toast">Baloncuk kapatıldı.</string>
     <string name="bubble_resumed_toast">Ödüllü oto-geçme aktif.</string>
     <string name="bubble_paused_toast">Ödüllü oto-geçme duraklatıldı.</string>
+
+    <!-- Real Auto-Clicker & Calibration Controls -->
+    <string name="keep_screen_on_title">Ekranı Hep Açık Tut</string>
+    <string name="keep_screen_on_desc">Baloncuk ve otomasyon çalışırken ekran kapanmaz veya kararmaz.</string>
+    <string name="auto_wheel_free_title">Oto Çark → Ücretsiz Döngüsü</string>
+    <string name="auto_wheel_free_desc">Oyun açılınca sağ üstteki çarka, ardından yeşil ÜCRETSİZ butonuna oto basar.</string>
+    <string name="tap_points_title">Hedef Konumlar (1 Çark / 2 Ücretsiz)</string>
+    <string name="tap_points_desc">Varsayılanlar gerçek Blobs ekranına göre ayarlıdır. Oyun üstünde sürükleyerek ince ayar yapabilirsiniz.</string>
+    <string name="btn_calibrate_points">Hedefleri Ayarla</string>
+    <string name="btn_reset_points">Sıfırla</string>
+    <string name="btn_launch_target_game">Seçili Oyunu Aç &amp; Başlat</string>
+    <string name="stat_wheel_taps">Çark</string>
+    <string name="stat_free_taps">Ücretsiz</string>
+    <string name="stat_closed_x">Geçilen X</string>
+    <string name="home_live_step_prefix">Adım:</string>
+    <string name="calibration_hint_toast">1 Çark ve 2 Ücretsiz pinlerini butonların üstüne sürükleyip Kaydet\'e basın.</string>
+    <string name="overlay_required_for_calibration">Pin ayarlamak için önce Üstte Gösterme iznini verin.</string>
+    <string name="select_game_first_toast">Önce listeden en az bir oyun seçin (ör: Blobs).</string>
 </resources>

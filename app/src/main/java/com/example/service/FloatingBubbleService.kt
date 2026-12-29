@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
@@ -16,8 +17,10 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.example.MainActivity
@@ -29,14 +32,18 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * Mobizen tarzı sistem üstünde yüzen (SYSTEM_ALERT_WINDOW), sürüklenebilir,
- * kenara yapışan ve alt ortadaki "X" hedefine sürükleyince kapanan kontrol baloncuğu.
- * Sadece ödüllü reklam oto-geçme motorunu kontrol eder.
+ * Mobizen tarzı sistem üstünde yüzen kontrol baloncuğu:
+ * - FLAG_KEEP_SCREEN_ON ile otomasyon süresince ekranı HEP AÇIK tutar!
+ * - Tek tık: Oto-tıklayıcıyı başlat / duraklat
+ * - Çift tık: Ana uygulamayı aç
+ * - Sürükleyince kenara yapışır, alttaki X hedefine bırakınca kapanır
+ * - ACTION_START_CALIBRATION ile oyun üstünde sürüklenebilir "1 Çark" ve "2 Ücretsiz" hedef pinleri açar
  */
 class FloatingBubbleService : Service() {
 
@@ -53,8 +60,17 @@ class FloatingBubbleService : Service() {
     private var dismissCircleBg: GradientDrawable? = null
     private var dismissParams: WindowManager.LayoutParams? = null
 
+    // Hedef konum kalibrasyon overlay'i
+    private var wheelPinView: FrameLayout? = null
+    private var wheelPinParams: WindowManager.LayoutParams? = null
+    private var freePinView: FrameLayout? = null
+    private var freePinParams: WindowManager.LayoutParams? = null
+    private var calibrateBarView: LinearLayout? = null
+    private var calibrateBarParams: WindowManager.LayoutParams? = null
+
     private var bubbleSizePx = 0
     private var dismissSizePx = 0
+    private var pinSizePx = 0
     private var edgeMarginPx = 0
     private var dismissBottomMarginPx = 0
     private var isOverDismissTarget = false
@@ -73,6 +89,7 @@ class FloatingBubbleService : Service() {
         val density = resources.displayMetrics.density
         bubbleSizePx = (58f * density).toInt()
         dismissSizePx = (66f * density).toInt()
+        pinSizePx = (54f * density).toInt()
         edgeMarginPx = (12f * density).toInt()
         dismissBottomMarginPx = (44f * density).toInt()
 
@@ -82,20 +99,14 @@ class FloatingBubbleService : Service() {
             return
         }
 
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
+        val overlayType = overlayWindowType()
 
-        // 1. Alt ortadaki Mobizen tarzı X kapatma hedefi (başta gizli)
+        // 1. Alt ortadaki Mobizen tarzı X kapatma hedefi
         dismissCircleBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor("#CC1F2422"))
             setStroke((2f * density).toInt(), Color.parseColor("#B3FFFFFF"))
         }
-
         val dismissIcon = TextView(this).apply {
             text = "✕"
             setTextColor(Color.WHITE)
@@ -103,27 +114,15 @@ class FloatingBubbleService : Service() {
             gravity = Gravity.CENTER
             contentDescription = getString(R.string.cd_dismiss_bubble)
         }
-
         dismissCircle = FrameLayout(this).apply {
             background = dismissCircleBg
-            addView(
-                dismissIcon,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-            )
+            addView(dismissIcon, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
-
         dismissContainer = FrameLayout(this).apply {
             alpha = 0f
             visibility = View.GONE
-            addView(
-                dismissCircle,
-                FrameLayout.LayoutParams(dismissSizePx, dismissSizePx, Gravity.CENTER)
-            )
+            addView(dismissCircle, FrameLayout.LayoutParams(dismissSizePx, dismissSizePx, Gravity.CENTER))
         }
-
         val dismissBoxPx = (96f * density).toInt()
         dismissParams = WindowManager.LayoutParams(
             dismissBoxPx,
@@ -138,13 +137,12 @@ class FloatingBubbleService : Service() {
             y = dismissBottomMarginPx
         }
 
-        // 2. Mobizen tarzı yuvarlak yüzen baloncuk
+        // 2. Mobizen tarzı yuvarlak yüzen baloncuk (+ FLAG_KEEP_SCREEN_ON!)
         bubbleIconBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor("#006B58"))
             setStroke((2.5f * density).toInt(), Color.parseColor("#7BF8DA"))
         }
-
         val iconView = ImageView(this).apply {
             setImageResource(R.drawable.ic_launcher_foreground)
             background = bubbleIconBg
@@ -153,28 +151,18 @@ class FloatingBubbleService : Service() {
             setPadding(pad, pad, pad, pad)
             contentDescription = getString(R.string.cd_shield_status)
         }
-
         statusDotBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor("#4DE0BD"))
             setStroke((1.5f * density).toInt(), Color.parseColor("#070F0D"))
         }
-
         val dotSizePx = (14f * density).toInt()
-        val statusDot = View(this).apply {
-            background = statusDotBg
-        }
+        val statusDot = View(this).apply { background = statusDotBg }
 
         bubbleContainer = FrameLayout(this).apply {
-            alpha = 0.90f
+            alpha = 0.92f
             elevation = 10f * density
-            addView(
-                iconView,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-            )
+            addView(iconView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             addView(
                 statusDot,
                 FrameLayout.LayoutParams(dotSizePx, dotSizePx, Gravity.TOP or Gravity.END).apply {
@@ -187,11 +175,12 @@ class FloatingBubbleService : Service() {
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
 
+        val initialFlags = computeBubbleFlags(AutoAdCloserService.keepScreenOn.value)
         bubbleParams = WindowManager.LayoutParams(
             bubbleSizePx,
             bubbleSizePx,
             overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            initialFlags,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -232,17 +221,14 @@ class FloatingBubbleService : Service() {
                         val curH = resources.displayMetrics.heightPixels
                         lp.x = (startX + dx).coerceIn(0, (curW - bubbleSizePx).coerceAtLeast(0))
                         lp.y = (startY + dy).coerceIn(0, (curH - bubbleSizePx).coerceAtLeast(0))
-
                         val hovering = isInsideDismissZone(lp.x, lp.y, curW, curH, density)
                         if (hovering != isOverDismissTarget) {
                             isOverDismissTarget = hovering
                             updateDismissHoverVisual(hovering, density)
-                            if (hovering) {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            }
+                            if (hovering) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         }
                         if (hovering) {
-                            lp.x = (curW / 2 - bubbleSizePx / 2)
+                            lp.x = curW / 2 - bubbleSizePx / 2
                             lp.y = curH - dismissBottomMarginPx - (dismissBoxPx / 2) - (bubbleSizePx / 2)
                         }
                         runCatching { windowManager?.updateViewLayout(view, lp) }
@@ -251,7 +237,7 @@ class FloatingBubbleService : Service() {
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    view.animate().alpha(0.90f).scaleX(1f).scaleY(1f).setDuration(120).start()
+                    view.animate().alpha(0.92f).scaleX(1f).scaleY(1f).setDuration(120).start()
                     if (moved) {
                         hideDismissTarget()
                         if (isOverDismissTarget && event.actionMasked == MotionEvent.ACTION_UP) {
@@ -284,10 +270,20 @@ class FloatingBubbleService : Service() {
             }
         }
 
-        // Canlı motor durumuna göre baloncuk rengini güncelle
+        // Canlı motor + FLAG_KEEP_SCREEN_ON senkronizasyonu
         serviceScope.launch {
-            AutoAdCloserService.engineEnabled.collect { enabled ->
+            combine(
+                AutoAdCloserService.engineEnabled,
+                AutoAdCloserService.keepScreenOn
+            ) { enabled, keepOn -> enabled to keepOn }.collect { (enabled, keepOn) ->
                 applyBubbleVisualState(enabled)
+                val lp = bubbleParams ?: return@collect
+                val view = bubbleContainer ?: return@collect
+                val nextFlags = computeBubbleFlags(keepOn)
+                if (lp.flags != nextFlags) {
+                    lp.flags = nextFlags
+                    runCatching { windowManager?.updateViewLayout(view, lp) }
+                }
             }
         }
 
@@ -301,7 +297,165 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_START_CALIBRATION) {
+            showCalibrationOverlay()
+        }
         return START_NOT_STICKY
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showCalibrationOverlay() {
+        hideCalibrationOverlay()
+        AutoAdCloserService.setCalibrating(true)
+
+        val density = resources.displayMetrics.density
+        val curW = resources.displayMetrics.widthPixels.coerceAtLeast(320)
+        val curH = resources.displayMetrics.heightPixels.coerceAtLeast(320)
+        val saved = TargetAppStore.loadTapPoints(this)
+        val overlayType = overlayWindowType()
+
+        fun createPin(label: String, colorHex: String, xRatio: Float, yRatio: Float): Pair<FrameLayout, WindowManager.LayoutParams> {
+            val bg = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(colorHex))
+                setStroke((3f * density).toInt(), Color.WHITE)
+            }
+            val tv = TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTypeface(Typeface.DEFAULT_BOLD)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                gravity = Gravity.CENTER
+            }
+            val frame = FrameLayout(this).apply {
+                background = bg
+                elevation = 14f * density
+                addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            }
+            val lp = WindowManager.LayoutParams(
+                pinSizePx,
+                pinSizePx,
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = (curW * xRatio - pinSizePx / 2f).toInt().coerceIn(0, (curW - pinSizePx).coerceAtLeast(0))
+                y = (curH * yRatio - pinSizePx / 2f).toInt().coerceIn(0, (curH - pinSizePx).coerceAtLeast(0))
+            }
+
+            var sx = 0
+            var sy = 0
+            var tx = 0f
+            var ty = 0f
+            frame.setOnTouchListener { v, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        sx = lp.x; sy = lp.y; tx = ev.rawX; ty = ev.rawY; true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val w = resources.displayMetrics.widthPixels
+                        val h = resources.displayMetrics.heightPixels
+                        lp.x = (sx + (ev.rawX - tx).toInt()).coerceIn(0, (w - pinSizePx).coerceAtLeast(0))
+                        lp.y = (sy + (ev.rawY - ty).toInt()).coerceIn(0, (h - pinSizePx).coerceAtLeast(0))
+                        runCatching { windowManager?.updateViewLayout(v, lp) }
+                        true
+                    }
+                    else -> true
+                }
+            }
+            return frame to lp
+        }
+
+        val (wPin, wLp) = createPin("1\nÇark", "#CCFF8F00", saved.wheelXRatio, saved.wheelYRatio)
+        val (fPin, fLp) = createPin("2\nÜcretsiz", "#CC00A67E", saved.freeXRatio, saved.freeYRatio)
+        wheelPinView = wPin; wheelPinParams = wLp
+        freePinView = fPin; freePinParams = fLp
+
+        val barBg = GradientDrawable().apply {
+            cornerRadius = 24f * density
+            setColor(Color.parseColor("#E6071814"))
+            setStroke((1.5f * density).toInt(), Color.parseColor("#4DE0BD"))
+        }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = barBg
+            setPadding((14f * density).toInt(), (8f * density).toInt(), (14f * density).toInt(), (8f * density).toInt())
+
+            val saveBtn = Button(this@FloatingBubbleService).apply {
+                text = "Kaydet"
+                setTextColor(Color.parseColor("#042822"))
+                setBackgroundColor(Color.parseColor("#4DE0BD"))
+                setOnClickListener {
+                    val w = resources.displayMetrics.widthPixels.coerceAtLeast(1).toFloat()
+                    val h = resources.displayMetrics.heightPixels.coerceAtLeast(1).toFloat()
+                    val updated = AutomationTapPoints(
+                        wheelXRatio = (wLp.x + pinSizePx / 2f) / w,
+                        wheelYRatio = (wLp.y + pinSizePx / 2f) / h,
+                        freeXRatio = (fLp.x + pinSizePx / 2f) / w,
+                        freeYRatio = (fLp.y + pinSizePx / 2f) / h
+                    ).clamped()
+                    TargetAppStore.saveTapPoints(this@FloatingBubbleService, updated)
+                    AutoAdCloserService.setTapPoints(updated)
+                    hideCalibrationOverlay()
+                    Toast.makeText(this@FloatingBubbleService, "Hedef noktalar kaydedildi!", Toast.LENGTH_SHORT).show()
+                }
+            }
+            val cancelBtn = Button(this@FloatingBubbleService).apply {
+                text = "İptal"
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.TRANSPARENT)
+                setOnClickListener { hideCalibrationOverlay() }
+            }
+            addView(saveBtn)
+            addView(cancelBtn)
+        }
+        val barLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = (28f * density).toInt()
+        }
+        calibrateBarView = bar; calibrateBarParams = barLp
+
+        runCatching {
+            windowManager?.addView(wPin, wLp)
+            windowManager?.addView(fPin, fLp)
+            windowManager?.addView(bar, barLp)
+        }
+    }
+
+    private fun hideCalibrationOverlay() {
+        runCatching { wheelPinView?.let { windowManager?.removeView(it) } }
+        runCatching { freePinView?.let { windowManager?.removeView(it) } }
+        runCatching { calibrateBarView?.let { windowManager?.removeView(it) } }
+        wheelPinView = null; wheelPinParams = null
+        freePinView = null; freePinParams = null
+        calibrateBarView = null; calibrateBarParams = null
+        AutoAdCloserService.setCalibrating(false)
+    }
+
+    private fun computeBubbleFlags(keepScreenOn: Boolean): Int {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        if (keepScreenOn) {
+            flags = flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        }
+        return flags
+    }
+
+    private fun overlayWindowType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -402,6 +556,7 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onDestroy() {
+        hideCalibrationOverlay()
         serviceScope.cancel()
         runCatching { dismissContainer?.let { windowManager?.removeView(it) } }
         runCatching { bubbleContainer?.let { windowManager?.removeView(it) } }
@@ -412,6 +567,8 @@ class FloatingBubbleService : Service() {
     }
 
     companion object {
+        const val ACTION_START_CALIBRATION = "com.example.action.START_CALIBRATION"
+
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
     }

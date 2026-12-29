@@ -73,6 +73,8 @@ object AdTextPatterns {
         "btn_close",
         "iv_close",
         "img_close",
+        "ic_close",
+        "action_close",
         "mraid_close",
         "skip_button",
         "skip_btn",
@@ -82,13 +84,15 @@ object AdTextPatterns {
         "skip_ad_button",
         "ad_close",
         "dismiss_button",
+        "dismiss_icon",
         "reward_close",
         "close_icon",
+        "exit_button",
         "mbridge_video_common_alertview_close_btn"
     )
 
     /**
-     * Reklam kapatma düğmesi sanılmaması gereken CTA, ses ve Google geri bildirim metinleri.
+     * Reklam kapatma düğmesi sanılmaması gereken CTA, ses, arama ve Google geri bildirim metinleri.
      */
     val NON_CLOSE_EXCLUSION_PATTERNS: List<String> = listOf(
         "geri bildirim",
@@ -117,7 +121,17 @@ object AdTextPatterns {
         "audio",
         "sound",
         "speaker",
-        "sessiz"
+        "sessiz",
+        "search",
+        "ara",
+        "arama",
+        "istek listesi",
+        "wishlist",
+        "paylas",
+        "share",
+        "more options",
+        "daha fazla secenek",
+        "menu"
     )
 
     val CLAIM_REWARD_PATTERNS: List<String> = listOf(
@@ -182,7 +196,11 @@ object AdTextPatterns {
             }
         }
         if (normId.isNotEmpty()) {
-            val idExclusions = listOf("mute", "volume", "audio", "sound", "speaker", "install", "download", "cta", "feedback", "adchoices", "info")
+            val idExclusions = listOf(
+                "mute", "volume", "audio", "sound", "speaker",
+                "install", "download", "cta", "feedback", "adchoices",
+                "info", "search", "menu", "share", "wishlist", "more_options", "overflow"
+            )
             if (idExclusions.any { normId.contains(it) }) {
                 return true
             }

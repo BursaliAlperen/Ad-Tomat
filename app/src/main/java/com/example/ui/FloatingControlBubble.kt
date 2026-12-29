@@ -102,9 +102,9 @@ fun MobizenPreviewBubble(
         val closeCenterY = maxH - with(density) { (dismissBottomPadDp + dismissSizeDp / 2).toPx() }
 
         if (offsetX < 0f) offsetX = (maxW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-        if (offsetY < 0f) offsetY = (maxH * 0.62f).coerceIn(topMinPx, bottomMaxPx)
+        if (offsetY < 0f) offsetY = (maxH * 0.72f).coerceIn(topMinPx, bottomMaxPx)
 
-        // Alt ortadaki Mobizen X kapatma dairesi
+        // Alt ortadaki Mobizen X kapatma dairesi (baloncuğu kapatmak için sürükle)
         AnimatedVisibility(
             visible = isDragging,
             enter = fadeIn() + scaleIn(initialScale = 0.7f),

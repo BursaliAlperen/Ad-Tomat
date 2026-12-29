@@ -346,15 +346,20 @@ class RewardedAdSessionController(
                 AdTextPatterns.CLOSE_RESOURCE_ID_TOKENS.any { tail.contains(it) }
         }
 
-        fun walk(node: UiNode) {
+        fun walk(node: UiNode, parentClickable: Boolean) {
             val label = listOfNotNull(node.text, node.contentDescription).joinToString(" ").trim()
             val excluded = AdTextPatterns.isLikelyExcludedNonClose(label, node.id)
             val hasBounds = node.bounds.width > 0 && node.bounds.height > 0
+            val effectivelyClickable = node.isClickable || parentClickable
 
-            if (!excluded && hasBounds && node.isClickable) {
+            if (!excluded && hasBounds) {
                 if (matchesCloseText(label) || matchesCloseId(node.id)) {
-                    exactCandidates += node
+                    // Metin/ID eşleşmesinde WebView veya parent tıklanabilirse de aday al
+                    if (effectivelyClickable || label.length <= 4 || matchesCloseId(node.id)) {
+                        exactCandidates += node
+                    }
                 } else if (allowCornerIconFallback &&
+                    node.isClickable &&
                     label.isEmpty() &&
                     node.className in setOf("ImageView", "ImageButton", "Button", "View") &&
                     node.bounds.width in minIconPx..maxIconPx &&
@@ -367,9 +372,9 @@ class RewardedAdSessionController(
                     }
                 }
             }
-            node.children.forEach(::walk)
+            node.children.forEach { walk(it, node.isClickable) }
         }
-        walk(root)
+        walk(root, false)
 
         val candidates = exactCandidates.ifEmpty { cornerIconCandidates }
         if (candidates.isEmpty()) return null
@@ -388,6 +393,91 @@ class RewardedAdSessionController(
                 (index * 1000) + abs(cx - pt.first) + abs(cy - pt.second)
             }
         }
+    }
+
+    /**
+     * Google Play Store mini penceresi gibi ekran ortasında açılan dialog kartlarındaki
+     * sağ üst "X" kapatma düğmesini, arama/büyüteç/yükle düğmelerini dışlayarak bulur.
+     */
+    fun findPopupCloseNode(root: UiNode, dialogBounds: NodeRect = root.bounds): UiNode? {
+        val exact = mutableListOf<UiNode>()
+        val topRightFallback = mutableListOf<UiNode>()
+
+        val dLeft = dialogBounds.left
+        val dTop = dialogBounds.top
+        val dRight = dialogBounds.right
+        val dWidth = (dRight - dLeft).coerceAtLeast(1)
+        val dHeight = (dialogBounds.bottom - dTop).coerceAtLeast(1)
+
+        fun isExactClose(label: String, id: String): Boolean {
+            val trimmed = label.trim()
+            val norm = AdTextPatterns.normalize(trimmed)
+            val textHit = trimmed.isNotEmpty() && trimmed.length <= 24 && (
+                trimmed in setOf("×", "X", "x", "✕", "✖", "←") ||
+                    norm in setOf("kapat", "close", "dismiss", "geri", "back", "cik", "kapatma")
+                )
+            val idTail = id.lowercase().substringAfterLast('/')
+            val idHit = !idTail.startsWith("node_") && (
+                idTail == "close" || idTail == "dismiss" ||
+                    AdTextPatterns.CLOSE_RESOURCE_ID_TOKENS.any { idTail.contains(it) }
+                )
+            return textHit || idHit
+        }
+
+        fun walk(node: UiNode, parentClickable: Boolean) {
+            val label = listOfNotNull(node.text, node.contentDescription).joinToString(" ").trim()
+            val excluded = AdTextPatterns.isLikelyExcludedNonClose(label, node.id)
+            val hasBounds = node.bounds.width in 16..240 && node.bounds.height in 16..240
+            if (!excluded && hasBounds) {
+                if (isExactClose(label, node.id) && (node.isClickable || parentClickable || node.className in setOf("ImageView", "ImageButton", "Button"))) {
+                    exact += node
+                } else if (node.isClickable &&
+                    node.className in setOf("ImageView", "ImageButton", "Button") &&
+                    (node.bounds.left + node.bounds.right) / 2 >= dLeft + (dWidth * 0.72f).toInt() &&
+                    (node.bounds.top + node.bounds.bottom) / 2 <= dTop + (dHeight * 0.25f).toInt()
+                ) {
+                    topRightFallback += node
+                }
+            }
+            node.children.forEach { walk(it, node.isClickable) }
+        }
+        walk(root, false)
+
+        if (exact.isNotEmpty()) {
+            return exact.maxByOrNull { it.bounds.right - it.bounds.top }
+        }
+        return topRightFallback.maxByOrNull { it.bounds.right }
+    }
+
+    /**
+     * Reklamın sağ üst / sol üst köşesinde sadece sayı olarak duran geri sayım rozetini
+     * (ör: "15") tespit eder.
+     */
+    fun findStandaloneCornerCountdown(root: UiNode, screenWidth: Int, screenHeight: Int): Int? {
+        val safeW = screenWidth.coerceAtLeast(320)
+        val safeH = screenHeight.coerceAtLeast(320)
+        val cornerX = (safeW * 0.16f).toInt().coerceAtLeast(100)
+        val cornerY = (safeH * 0.16f).toInt().coerceAtLeast(100)
+
+        var found: Int? = null
+        fun walk(node: UiNode) {
+            if (found != null) return
+            val txt = node.text?.trim().orEmpty()
+            val num = txt.toIntOrNull()
+            if (num != null && num in 1..60 && node.bounds.width > 0 && node.bounds.height > 0) {
+                val cx = (node.bounds.left + node.bounds.right) / 2
+                val cy = (node.bounds.top + node.bounds.bottom) / 2
+                val nearTop = cy <= cornerY
+                val nearSide = cx <= cornerX || cx >= safeW - cornerX
+                if (nearTop && nearSide && !node.isClickable) {
+                    found = num
+                    return
+                }
+            }
+            node.children.forEach(::walk)
+        }
+        walk(root)
+        return found
     }
 
     fun resetAllStats() {
