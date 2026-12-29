@@ -336,12 +336,13 @@ object ScreenTemplateMatcher {
 
         val regions = cornerRegions(w, h, xFrac = 0.22f, yFrac = 0.24f)
         val minDim = min(w, h)
-        // Köşe X ikonu tipik olarak kısa kenarın %2.8..%6.5 büyüklüğündedir
+        // Köşe X ikonu tipik olarak kısa kenarın %1.2..%5.5 büyüklüğündedir (4px Play/AppLovin X dahil)
         val candidateRadii = linkedSetOf(
-            (minDim * 0.014f).toInt().coerceAtLeast(5),
+            4,
+            (minDim * 0.013f).toInt().coerceAtLeast(5),
             (minDim * 0.018f).toInt().coerceAtLeast(6),
-            (minDim * 0.026f).toInt().coerceAtLeast(8),
-            (minDim * 0.036f).toInt().coerceAtLeast(10)
+            (minDim * 0.024f).toInt().coerceAtLeast(8),
+            (minDim * 0.032f).toInt().coerceAtLeast(10)
         ).toList()
 
         for ((regionIndex, reg) in regions.withIndex()) {
@@ -352,13 +353,13 @@ object ScreenTemplateMatcher {
             var bestInCorner: MatchResult? = null
 
             for (radius in candidateRadii) {
-                val step = max(2, radius / 3)
-                var cy = rTop + radius + 2
-                while (cy < rBottom - radius - 2) {
-                    var cx = rLeft + radius + 2
-                    while (cx < rRight - radius - 2) {
+                val step = if (radius <= 6) 1 else max(2, radius / 3)
+                var cy = rTop + radius + 1
+                while (cy < rBottom - radius - 1) {
+                    var cx = rLeft + radius + 1
+                    while (cx < rRight - radius - 1) {
                         val score = scoreCrossGlyph(screen, cx, cy, radius)
-                        if (score >= 0.78f && (bestInCorner == null || score > bestInCorner.score)) {
+                        if (score >= 0.86f && (bestInCorner == null || score > bestInCorner.score)) {
                             val cornerName = when (regionIndex) {
                                 0 -> "Sağ Üst"
                                 1 -> "Sol Üst"
@@ -427,21 +428,22 @@ object ScreenTemplateMatcher {
         val rBottom = (h * 0.44f).toInt().coerceIn(rTop + 1, h)
         val minDim = min(w, h)
         val candidateRadii = linkedSetOf(
-            (minDim * 0.013f).toInt().coerceAtLeast(5),
-            (minDim * 0.018f).toInt().coerceAtLeast(7),
-            (minDim * 0.024f).toInt().coerceAtLeast(9),
-            (minDim * 0.032f).toInt().coerceAtLeast(11)
+            4,
+            (minDim * 0.012f).toInt().coerceAtLeast(5),
+            (minDim * 0.016f).toInt().coerceAtLeast(7),
+            (minDim * 0.022f).toInt().coerceAtLeast(9),
+            (minDim * 0.028f).toInt().coerceAtLeast(11)
         ).toList()
 
         var best: MatchResult? = null
         for (radius in candidateRadii) {
-            val step = max(2, radius / 3)
-            var cy = rTop + radius + 2
-            while (cy < rBottom - radius - 2) {
-                var cx = rLeft + radius + 2
-                while (cx < rRight - radius - 2) {
+            val step = if (radius <= 6) 1 else max(2, radius / 3)
+            var cy = rTop + radius + 1
+            while (cy < rBottom - radius - 1) {
+                var cx = rLeft + radius + 1
+                while (cx < rRight - radius - 1) {
                     val score = scoreCrossGlyph(screen, cx, cy, radius)
-                    if (score >= 0.76f && (best == null || score > best.score)) {
+                    if (score >= 0.84f && (best == null || score > best.score)) {
                         best = MatchResult(
                             x = cx,
                             y = cy,
@@ -502,15 +504,19 @@ object ScreenTemplateMatcher {
     }
 
     /**
-     * (cx, cy) merkezli radius yarıçapında simetrik X (iki çapraz çizgi \ ve /, aralarında 4 temiz boşluk) skoru.
-     * 3×3 lokal kontrast örneklemesi sayesinde 1-2px ince ve kenar yumuşatmalı gerçek reklam X'lerini kaçırmaz.
+     * (cx, cy) merkezli r yarıçapında SIKI simetrik X algılayıcı:
+     * - Gerçek merkez pikselinde güçlü kontrast şart (içi boş kare/daire/← elenir).
+     * - 4 çapraz kolda (NW, NE, SW, SE) kesintisiz çizgi şart.
+     * - 4 ana yön boşluğu (N, S, E, W) KESİN boş arka plan olmalı (Sıralama / "+" / dolu ikonlar elenir).
+     * - Hem düz arka plan (Play Store gri X) hem simetrik yuvarlak rozet (AppLovin beyaz daireli X) tanınır.
      */
-    private fun scoreCrossGlyph(screen: PixelBuffer, cx: Int, cy: Int, radius: Int): Float {
+    private fun scoreCrossGlyph(screen: PixelBuffer, cx: Int, cy: Int, r: Int): Float {
         val w = screen.width
         val h = screen.height
+        if (cx - r - 1 < 0 || cx + r + 1 >= w || cy - r - 1 < 0 || cy + r + 1 >= h) return 0f
         val luma = screen.luma
         fun px(x: Int, y: Int): Float = luma[y * w + x]
-        fun peak(x: Int, y: Int, bg: Float, pol: Float): Float {
+        fun peakDiag(x: Int, y: Int, bg: Float, pol: Float): Float {
             var best = -999f
             for (dy in -1..1) {
                 val yy = (y + dy).coerceIn(0, h - 1)
@@ -523,80 +529,75 @@ object ScreenTemplateMatcher {
             return best
         }
 
-        val gapDist = (radius * 0.64f).toInt().coerceAtLeast(3)
-        if (cx - gapDist < 0 || cx + gapDist >= w || cy - gapDist < 0 || cy + gapDist >= h) return 0f
-        val gTop = px(cx, cy - gapDist)
-        val gBot = px(cx, cy + gapDist)
-        val gLeft = px(cx - gapDist, cy)
-        val gRight = px(cx + gapDist, cy)
+        val g1 = max(2, (r * 0.65f + 0.5f).toInt())
+        val g2 = max(g1 + 1, (r * 0.92f + 0.5f).toInt())
+        if (cx - g2 < 0 || cx + g2 >= w || cy - g2 < 0 || cy + g2 >= h) return 0f
 
-        val bgMean = (gTop + gBot + gLeft + gRight) * 0.25f
-        val gapSpread = max(
-            max(abs(gTop - bgMean), abs(gBot - bgMean)),
-            max(abs(gLeft - bgMean), abs(gRight - bgMean))
+        val iT = px(cx, cy - g1)
+        val iB = px(cx, cy + g1)
+        val iL = px(cx - g1, cy)
+        val iR = px(cx + g1, cy)
+        val bgInner = (iT + iB + iL + iR) * 0.25f
+        val innerSpread = max(
+            max(abs(iT - bgInner), abs(iB - bgInner)),
+            max(abs(iL - bgInner), abs(iR - bgInner))
         )
-        // Boşluklar (N, S, E, W) düz bir arka plana ait olmalı; video dokusu veya "+" reddedilir
-        if (gapSpread > 36f) return 0f
+        if (innerSpread > 22f) return 0f
 
-        val posCenter = peak(cx, cy, bgMean, 1f)
-        val negCenter = peak(cx, cy, bgMean, -1f)
-        if (max(posCenter, negCenter) < 28f) return 0f
-        val polarity = if (posCenter >= negCenter) 1f else -1f
-
-        val samples = max(3, (radius * 0.72f).toInt())
-        var d1Sum = 0f
-        var d2Sum = 0f
-        var d1Hits = 0
-        var d2Hits = 0
-        var armCount = 0
-
-        for (k in 1..samples) {
-            val o = ((k.toFloat() / samples) * (radius * 0.78f)).toInt().coerceAtLeast(1)
-            val pTL = peak(cx - o, cy - o, bgMean, polarity)
-            val pBR = peak(cx + o, cy + o, bgMean, polarity)
-            val pTR = peak(cx + o, cy - o, bgMean, polarity)
-            val pBL = peak(cx - o, cy + o, bgMean, polarity)
-
-            d1Sum += pTL + pBR
-            d2Sum += pTR + pBL
-            if (pTL >= 22f) d1Hits++
-            if (pBR >= 22f) d1Hits++
-            if (pTR >= 22f) d2Hits++
-            if (pBL >= 22f) d2Hits++
-            armCount += 2
-        }
-
-        val d1Ratio = d1Hits.toFloat() / armCount.toFloat()
-        val d2Ratio = d2Hits.toFloat() / armCount.toFloat()
-        // İki çapraz çizginin de gerçekten var olması şart! (tek çizgi "/" veya "\" elenir)
-        if (d1Ratio < 0.72f || d2Ratio < 0.72f) return 0f
-
-        // Çapraz uçların ötesindeki köşegen dışı arka planı kontrol et:
-        // Düz arka plan (maxOuterDiff <= 48) VEYA simetrik dairesel rozet (ör: beyaz daire içinde koyu X).
-        val outerGap = (radius * 0.96f).toInt().coerceAtLeast(gapDist + 1)
-        if (cx - outerGap < 0 || cx + outerGap >= w || cy - outerGap < 0 || cy + outerGap >= h) {
-            return 0f
-        }
-        val oTop = px(cx, cy - outerGap) - bgMean
-        val oBot = px(cx, cy + outerGap) - bgMean
-        val oLeft = px(cx - outerGap, cy) - bgMean
-        val oRight = px(cx + outerGap, cy) - bgMean
-        val maxOuterDiff = max(max(abs(oTop), abs(oBot)), max(abs(oLeft), abs(oRight)))
-        val oMean = (oTop + oBot + oLeft + oRight) * 0.25f
+        val oT = px(cx, cy - g2) - bgInner
+        val oB = px(cx, cy + g2) - bgInner
+        val oL = px(cx - g2, cy) - bgInner
+        val oR = px(cx + g2, cy) - bgInner
+        val maxOuterDiff = max(max(abs(oT), abs(oB)), max(abs(oL), abs(oR)))
+        val oMean = (oT + oB + oL + oR) * 0.25f
         val outerSpread = max(
-            max(abs(oTop - oMean), abs(oBot - oMean)),
-            max(abs(oLeft - oMean), abs(oRight - oMean))
+            max(abs(oT - oMean), abs(oB - oMean)),
+            max(abs(oL - oMean), abs(oR - oMean))
         )
-        val isUniformOuter = maxOuterDiff <= 48f
-        val isCircularBadge = outerSpread <= 60f && gapSpread <= 28f &&
-            (oTop * oBot >= 0f && oLeft * oRight >= 0f)
+        val isUniformOuter = maxOuterDiff <= 34f
+        val isCircularBadge = outerSpread <= 45f && innerSpread <= 16f &&
+            (oT * oB >= 0f && oL * oR >= 0f)
         if (!isUniformOuter && !isCircularBadge) return 0f
 
-        val contrastStrength = ((d1Sum + d2Sum) / (armCount * 2f) / 110f).coerceIn(0f, 1f)
-        val symmetry = 1f - abs(d1Ratio - d2Ratio)
-        val flatness = 1f - (gapSpread / 70f).coerceIn(0f, 1f)
-        return (0.45f * min(d1Ratio, d2Ratio) + 0.30f * contrastStrength + 0.15f * symmetry + 0.10f * flatness)
-            .coerceIn(0f, 1f)
+        // Kesin merkez piksel kontrastı (boşluk, halka, ← ucu reddedilir)
+        val cPos = px(cx, cy) - bgInner
+        val cNeg = bgInner - px(cx, cy)
+        if (max(cPos, cNeg) < 38f) return 0f
+        val polarity = if (cPos >= cNeg) 1f else -1f
+
+        var diagSum = 0f
+        var diagHits = 0
+        var diagCount = 0
+        for (k in 1..r) {
+            val nw = peakDiag(cx - k, cy - k, bgInner, polarity)
+            val se = peakDiag(cx + k, cy + k, bgInner, polarity)
+            val ne = peakDiag(cx + k, cy - k, bgInner, polarity)
+            val sw = peakDiag(cx - k, cy + k, bgInner, polarity)
+            val stepHits = (if (nw >= 32f) 1 else 0) +
+                (if (se >= 32f) 1 else 0) +
+                (if (ne >= 32f) 1 else 0) +
+                (if (sw >= 32f) 1 else 0)
+            if (k <= r - 1 && stepHits < 4) return 0f
+            diagSum += nw + se + ne + sw
+            diagHits += stepHits
+            diagCount += 4
+        }
+
+        // SIKI ana yön boşluk kontrolü (N, S, E, W) — "+", "←", "Sıralama" ikonunu eler!
+        val midLo = max(2, (r * 0.55f + 0.5f).toInt())
+        val midHi = max(midLo, (r * 0.90f + 0.5f).toInt())
+        for (m in midLo..midHi) {
+            if ((px(cx, cy - m) - bgInner) * polarity > 28f) return 0f
+            if ((px(cx, cy + m) - bgInner) * polarity > 28f) return 0f
+            if ((px(cx - m, cy) - bgInner) * polarity > 28f) return 0f
+            if ((px(cx + m, cy) - bgInner) * polarity > 28f) return 0f
+        }
+
+        val hitRatio = diagHits.toFloat() / diagCount.toFloat()
+        if (hitRatio < 0.85f) return 0f
+        val contrastStrength = (diagSum / diagCount.toFloat() / 120f).coerceIn(0f, 1f)
+        val flatness = 1f - (innerSpread / 30f).coerceIn(0f, 1f)
+        return (0.50f * hitRatio + 0.35f * contrastStrength + 0.15f * flatness).coerceIn(0f, 1f)
     }
 
     private fun cornerRegions(w: Int, h: Int, xFrac: Float, yFrac: Float): List<IntArray> {

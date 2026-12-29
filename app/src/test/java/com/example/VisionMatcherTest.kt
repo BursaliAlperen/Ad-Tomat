@@ -291,4 +291,27 @@ class VisionMatcherTest {
         assertTrue("Expected X near $cx, got ${hit!!.x}", abs(hit.x - cx) <= 6)
         assertTrue("Expected Y near $cy, got ${hit.y}", abs(hit.y - cy) <= 6)
     }
+
+    @Test
+    fun `auto close detector rejects Leaderboard podium icon and plus sign in top-right corner`() {
+        val w = 768
+        val h = 458
+        val arr = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        // Draw dark "+" sign in top-right corner (must NOT match X)
+        val px = 720
+        val py = 40
+        for (d in -6..6) {
+            arr[py * w + (px + d)] = 0xFF222222.toInt()
+            arr[(py + d) * w + px] = 0xFF222222.toInt()
+        }
+        // Draw simple leaderboard podium bars next to it
+        for (y in 40..52) for (x in 670..676) arr[y * w + x] = 0xFF333333.toInt()
+        for (y in 34..52) for (x in 678..684) arr[y * w + x] = 0xFF333333.toInt()
+        for (y in 44..52) for (x in 686..692) arr[y * w + x] = 0xFF333333.toInt()
+
+        assertNull(
+            "Leaderboard podium / plus sign must NOT trigger auto-close X",
+            ScreenTemplateMatcher.findAutoCloseXInCorners(PixelBuffer(w, h, arr), allowBottomLeftArrow = false)
+        )
+    }
 }
