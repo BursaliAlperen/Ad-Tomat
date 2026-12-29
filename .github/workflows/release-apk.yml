@@ -92,6 +92,7 @@ jobs:
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "Uygulama sürümü: $VERSION ($TAG), versionCode=$VERSION_CODE"
 
+      # Release guard: never publish with a freshly generated, non-reusable signing key.
       - name: Sabit imza anahtarını doğrula (anahtar yoksa yayın yapma)
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
