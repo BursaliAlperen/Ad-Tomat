@@ -94,6 +94,7 @@ class AutoAdCloserService : AccessibilityService() {
     @Volatile private var freeRetriesWithoutAd: Int = 0
     @Volatile private var lastClaimTapAtMs: Long = 0L
     @Volatile private var lastWheelTapAtMs: Long = 0L
+    @Volatile private var lastFreeTapAtMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -157,8 +158,27 @@ class AutoAdCloserService : AccessibilityService() {
                 val selected = _selectedPackages.value
                 if (selected.isEmpty() || isProcessingTick) continue
 
+                // Foreground uygulamayı her turda yeniden doğrula. Sadece ilk etkileşim
+                // anındaki timestamp'e güvenmek, sessiz ekranlarda 5 dakika sonra döngüyü öldürüyordu.
+                val foregroundPackage = runCatching {
+                    rootInActiveWindow?.let { foregroundRoot ->
+                        try {
+                            foregroundRoot.packageName?.toString()
+                        } finally {
+                            recycleSafely(foregroundRoot)
+                        }
+                    }
+                }.getOrNull()
+                val targetIsForeground = foregroundPackage != null && foregroundPackage in selected
+                if (targetIsForeground) {
+                    lastActiveTargetPackage = foregroundPackage
+                    lastTargetSeenAtMs = System.currentTimeMillis()
+                }
+
                 val hasActiveContext = adSessionStartedAtMs > 0L ||
+                    targetIsForeground ||
                     (lastActiveTargetPackage != null &&
+                        lastActiveTargetPackage in selected &&
                         (System.currentTimeMillis() - lastTargetSeenAtMs) < SESSION_GRACE_WINDOW_MS &&
                         lastTargetSeenAtMs >= lastLauncherSeenAtMs)
                 if (!hasActiveContext) continue
@@ -389,269 +409,184 @@ class AutoAdCloserService : AccessibilityService() {
         now: Long
     ) {
         val pts = _tapPoints.value.clamped()
+        val wheelTemplatesExist = TemplateStorage.templatesOf(TemplateKind.WHEEL).isNotEmpty()
+        val freeTemplatesExist = TemplateStorage.templatesOf(TemplateKind.FREE).isNotEmpty()
+        val hasGameTemplates = wheelTemplatesExist || freeTemplatesExist
+        val canScanCloseX = _autoVisionX.value ||
+            TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty()
 
-        // WAIT_AD_START: önce ekranda hala yeşil ÜCRETSİZ veya Çark butonu var mı bak;
-        // AYNI kareyi yeniden kullanarak (rate-limit'e takılmadan!) reklam X'ini anında tara.
-        if (loopStep == AutoLoopStep.WAIT_AD_START) {
-            var freeStillVisible = false
-            var wheelStillVisible = false
-            var hitXFromSameFrame = false
-            val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
-            if (frame != null) {
-                val (bmp, rw, rh) = frame
-                if (TemplateStorage.templatesOf(TemplateKind.FREE).isNotEmpty()) {
-                    freeStillVisible = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.64f, realScreenW = rw, realScreenH = rh) != null
-                }
-                if (!freeStillVisible && TemplateStorage.templatesOf(TemplateKind.WHEEL).isNotEmpty()) {
-                    wheelStillVisible = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.64f, realScreenW = rw, realScreenH = rh) != null
-                }
-                if (!freeStillVisible && !wheelStillVisible && (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())) {
-                    hitXFromSameFrame = tryVisionCloseWithBitmap(
+        var freeMatch: com.example.service.ScreenShotMatch? = null
+        var wheelMatch: com.example.service.ScreenShotMatch? = null
+        var closeTapped = false
+
+        // TEK KARE / TEK TUR: X, Ücretsiz ve Çark aynı ekran karesinden değerlendirilir.
+        // WAIT_AD_START durumunda X önce aranır; buton görseli reklamın arkasında kalsa bile
+        // X taramasını engelleyemez.
+        val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
+        if (frame != null) {
+            val (bmp, rw, rh) = frame
+            try {
+                if (loopStep == AutoLoopStep.WAIT_AD_START && canScanCloseX) {
+                    closeTapped = tryVisionCloseWithBitmap(
                         bmp = bmp,
                         rw = rw,
                         rh = rh,
-                        contextLabel = "Oyun içi reklam X",
+                        contextLabel = "Döngü reklam X",
                         allowBottomLeftArrow = false,
                         searchCenterPopupX = false,
                         now = now
                     )
                 }
-                bmp.recycle()
-            }
 
-            if (hitXFromSameFrame) {
-                adSessionStartedAtMs = now
-                freeRetriesWithoutAd = 0
-                return
-            }
-
-            // Reklam açılış beklemesinde bile her canlı karede X tara.
-            // Ancak çark/ücretsiz akışını bekleme süresi dolmadan ilerletme.
-            if (now < nextLoopActionAtMs) return
-
-            if (!freeStillVisible && !wheelStillVisible) {
-                // Ekranda ne Çark ne ÜCRETSİZ var → muhtemelen video/playable reklam veya Sıralama açık!
-                // Reklam üstüne veya Sıralama'ya körlemesine tıklamamak için sadece X tara.
-                val hasGameTemplates = TemplateStorage.templatesOf(TemplateKind.FREE).isNotEmpty() ||
-                    TemplateStorage.templatesOf(TemplateKind.WHEEL).isNotEmpty()
-                if (hasGameTemplates && freeRetriesWithoutAd < 55) {
-                    freeRetriesWithoutAd++
-                    _currentStepLabel.value = "Reklam X bekleniyor"
-                    nextLoopActionAtMs = now + 850L
-                    return
+                if (!closeTapped) {
+                    if (freeTemplatesExist) {
+                        freeMatch = VisionCloseHelper.findTemplateMatch(
+                            bmp, TemplateKind.FREE, threshold = 0.64f,
+                            realScreenW = rw, realScreenH = rh
+                        )
+                    }
+                    if (wheelTemplatesExist) {
+                        wheelMatch = VisionCloseHelper.findTemplateMatch(
+                            bmp, TemplateKind.WHEEL, threshold = 0.64f,
+                            realScreenW = rw, realScreenH = rh
+                        )
+                    }
                 }
-            }
 
-            if (wheelStillVisible) {
-                freeRetriesWithoutAd = 0
-                loopStep = AutoLoopStep.CLICK_WHEEL
-                _currentStepLabel.value = AutoLoopStep.CLICK_WHEEL.label
-                nextLoopActionAtMs = now + 500L
-                return
+                // Butonlardan hiçbiri görünmüyorsa reklam X'i her turda kontrol edilir.
+                if (!closeTapped && freeMatch == null && wheelMatch == null && canScanCloseX) {
+                    closeTapped = tryVisionCloseWithBitmap(
+                        bmp = bmp,
+                        rw = rw,
+                        rh = rh,
+                        contextLabel = "Döngü reklam X",
+                        allowBottomLeftArrow = false,
+                        searchCenterPopupX = false,
+                        now = now
+                    )
+                }
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
             }
+        }
 
-            freeRetriesWithoutAd++
-            if (freeRetriesWithoutAd >= 2) {
-                freeRetriesWithoutAd = 0
-                loopStep = AutoLoopStep.CLICK_WHEEL
-                _currentStepLabel.value = AutoLoopStep.CLICK_WHEEL.label
-            } else {
-                loopStep = AutoLoopStep.CLICK_FREE
-                _currentStepLabel.value = AutoLoopStep.CLICK_FREE.label
-            }
-            nextLoopActionAtMs = now + 700L
+        if (closeTapped) {
+            adSessionStartedAtMs = now
+            freeRetriesWithoutAd = 0
+            loopStep = AutoLoopStep.WAIT_AD_START
+            nextLoopActionAtMs = now + WAIT_AD_START_MS
+            _currentStepLabel.value = "Reklam X tıklandı · tekrar taranıyor"
             return
         }
 
-        // Normal çark/ücretsiz adımlarında bekleme süresini koru.
-        // WAIT_AD_START yukarıda özellikle her tarama döngüsünde X kontrolü yapar.
-        if (now < nextLoopActionAtMs) return
+        // EKRAN DURUMU HER ZAMAN ÖNCELİKLİ:
+        // Ücretsiz görünüyorsa önce onu tıkla; tıklama kuyruğa alındı diye başarı varsayma.
+        // Aynı görsel ekranda kalırsa 2.4 sn sonra tekrar dener. Sayaç limiti yoktur.
+        if (freeMatch != null) {
+            if (now - lastFreeTapAtMs < LOOP_BUTTON_RETRY_MS) {
+                loopStep = AutoLoopStep.WAIT_AD_START
+                nextLoopActionAtMs = lastFreeTapAtMs + LOOP_BUTTON_RETRY_MS
+                _currentStepLabel.value = "Ücretsiz tıklaması doğrulanıyor"
+                return
+            }
 
+            val ok = dispatchHumanTap(freeMatch!!.tapX, freeMatch!!.tapY)
+            if (ok) {
+                lastFreeTapAtMs = now
+                _freeTapCount.value = _freeTapCount.value + 1
+                loopStep = AutoLoopStep.WAIT_AD_START
+                nextLoopActionAtMs = now + WAIT_AD_START_MS
+                _currentStepLabel.value = "Ücretsiz tıklandı · reklam/X bekleniyor"
+                pushLog("Ücretsiz şablonu %${(freeMatch!!.score * 100).roundToInt()} → tıklama gönderildi")
+            } else {
+                nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
+                _currentStepLabel.value = "Ücretsiz tıklaması yeniden denenecek"
+            }
+            return
+        }
+
+        // Çark görseli ekrandaysa, aynı buton hâlâ görünüyorsa tekrar dene.
+        // Böylece dispatchGesture true dönse bile oyun tıklamayı almadıysa akış kilitlenmez.
+        if (wheelMatch != null) {
+            if (now - lastWheelTapAtMs < LOOP_BUTTON_RETRY_MS) {
+                loopStep = AutoLoopStep.CLICK_WHEEL
+                nextLoopActionAtMs = lastWheelTapAtMs + LOOP_BUTTON_RETRY_MS
+                _currentStepLabel.value = "Çark tıklaması doğrulanıyor"
+                return
+            }
+
+            val ok = dispatchHumanTap(wheelMatch!!.tapX, wheelMatch!!.tapY)
+            if (ok) {
+                lastWheelTapAtMs = now
+                _wheelTapCount.value = _wheelTapCount.value + 1
+                loopStep = AutoLoopStep.CLICK_FREE
+                nextLoopActionAtMs = now + AFTER_WHEEL_DELAY_MS
+                _currentStepLabel.value = "Çark tıklandı · Ücretsiz aranıyor"
+                pushLog("Çark şablonu %${(wheelMatch!!.score * 100).roundToInt()} → tıklama gönderildi")
+            } else {
+                nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
+                _currentStepLabel.value = "Çark tıklaması yeniden denenecek"
+            }
+            return
+        }
+
+        // Görsel eşleşme yoksa erişilebilirlik metniyle Watch Ad düğmesini dene.
+        if (loopStep == AutoLoopStep.CLICK_FREE && _autoClickWatchAd.value) {
+            if (tryClickWatchAdNode(pkg, windowClass, root, setOf(pkg))) {
+                loopStep = AutoLoopStep.WAIT_AD_START
+                nextLoopActionAtMs = now + WAIT_AD_START_MS
+                _currentStepLabel.value = "Reklam başlatıldı · X bekleniyor"
+                return
+            }
+        }
+
+        if (hasGameTemplates) {
+            // 55 deneme gibi SONLU bir sınır yok: ekran değişene kadar sonsuza dek taramaya devam et.
+            // WAIT_AD_START'ın her tur başındaki X taraması reklam kapanışını kesintisiz sürdürür.
+            loopStep = AutoLoopStep.WAIT_AD_START
+            nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
+            _currentStepLabel.value = if (canScanCloseX) {
+                "Çark / Ücretsiz / Reklam X bekleniyor · sürekli tarama"
+            } else {
+                "Çark / Ücretsiz bekleniyor · sürekli tarama"
+            }
+            return
+        }
+
+        // Kullanıcı şablonları bilerek silmişse kalibre edilmiş koordinat yedeği.
+        // Bu mod da sınırsız döngüdür; her tıklamadan sonra ekranın değişmesi beklenir.
+        if (now < nextLoopActionAtMs) return
         when (loopStep) {
             AutoLoopStep.CLICK_WHEEL -> {
-                val wheelTemplates = TemplateStorage.templatesOf(TemplateKind.WHEEL)
-                val freeTemplates = TemplateStorage.templatesOf(TemplateKind.FREE)
-                var alreadyOnWheelScreen = false
-                val tapped = if (wheelTemplates.isNotEmpty()) {
-                    val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
-                    if (frame != null) {
-                        val (bmp, rw, rh) = frame
-                        val freeMatch = if (freeTemplates.isNotEmpty()) {
-                            VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.64f, realScreenW = rw, realScreenH = rh)
-                        } else null
-                        val wheelMatch = if (freeMatch == null) {
-                            VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.64f, realScreenW = rw, realScreenH = rh)
-                        } else null
-                        val closedAdX = if (freeMatch == null && wheelMatch == null && (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())) {
-                            tryVisionCloseWithBitmap(
-                                bmp = bmp,
-                                rw = rw,
-                                rh = rh,
-                                contextLabel = "Reklam X",
-                                allowBottomLeftArrow = false,
-                                searchCenterPopupX = false,
-                                now = now
-                            )
-                        } else false
-                        bmp.recycle()
-
-                        when {
-                            closedAdX -> {
-                                adSessionStartedAtMs = now
-                                _currentStepLabel.value = "Reklam X tıklandı"
-                                return
-                            }
-                            freeMatch != null -> {
-                                // ŞANSLI ÇARK zaten açık! Doğrudan ÜCRETSİZ butonuna tıkla.
-                                alreadyOnWheelScreen = true
-                                val ok = dispatchHumanTap(freeMatch.tapX, freeMatch.tapY)
-                                if (ok) {
-                                    _freeTapCount.value = _freeTapCount.value + 1
-                                    pushLog("Ücretsiz zaten açık (%${(freeMatch.score * 100).roundToInt()}) → tıklandı")
-                                }
-                                ok
-                            }
-                            wheelMatch != null -> {
-                                val ok = dispatchHumanTap(wheelMatch.tapX, wheelMatch.tapY)
-                                if (ok) {
-                                    lastWheelTapAtMs = now
-                                    pushLog("Çark şablonu %${(wheelMatch.score * 100).roundToInt()} → (${wheelMatch.tapX.toInt()}, ${wheelMatch.tapY.toInt()})")
-                                }
-                                ok
-                            }
-                            else -> {
-                                // Şablon varken körlemesine (0.95, 0.19) tıklama! (ŞANSLI ÇARK ekranında o yer "Sıralama"!)
-                                _currentStepLabel.value = "Çark / Ücretsiz bekleniyor"
-                                nextLoopActionAtMs = now + 900L
-                                false
-                            }
-                        }
-                    } else {
-                        nextLoopActionAtMs = now + 700L
-                        false
-                    }
-                } else {
-                    val tx = screenW * pts.wheelXRatio
-                    val ty = screenH * pts.wheelYRatio
-                    dispatchHumanTap(tx, ty).also { ok ->
-                        if (ok) {
-                            lastWheelTapAtMs = now
-                            pushLog("Çark koordinat → (${tx.toInt()}, ${ty.toInt()})")
-                        }
-                    }
-                }
-
-                if (tapped) {
-                    if (alreadyOnWheelScreen) {
-                        _currentStepLabel.value = AutoLoopStep.WAIT_AD_START.label
-                        loopStep = AutoLoopStep.WAIT_AD_START
-                        nextLoopActionAtMs = now + WAIT_AD_START_MS
-                    } else {
-                        _wheelTapCount.value = _wheelTapCount.value + 1
-                        _currentStepLabel.value = "Çark tıklandı → Ücretsiz"
-                        _lastStatus.value = "1) Çark tıklandı"
-                        loopStep = AutoLoopStep.CLICK_FREE
-                        nextLoopActionAtMs = now + AFTER_WHEEL_DELAY_MS
-                    }
-                }
+                val tx = screenW * pts.wheelXRatio
+                val ty = screenH * pts.wheelYRatio
+                if (dispatchHumanTap(tx, ty)) {
+                    lastWheelTapAtMs = now
+                    _wheelTapCount.value = _wheelTapCount.value + 1
+                    loopStep = AutoLoopStep.CLICK_FREE
+                    nextLoopActionAtMs = now + AFTER_WHEEL_DELAY_MS
+                    pushLog("Kalibre Çark koordinatı → (${tx.toInt()}, ${ty.toInt()})")
+                } else nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
             }
-
             AutoLoopStep.CLICK_FREE -> {
-                val clickedNode = tryClickWatchAdNode(pkg, windowClass, root, setOf(pkg))
-                val freeTemplates = TemplateStorage.templatesOf(TemplateKind.FREE)
-                val wheelTemplates = TemplateStorage.templatesOf(TemplateKind.WHEEL)
-
-                val tapped = when {
-                    clickedNode -> true
-                    freeTemplates.isNotEmpty() -> {
-                        val frame = VisionCloseHelper.captureFrameWithRealSize(this, mainExecutor)
-                        if (frame != null) {
-                            val (bmp, rw, rh) = frame
-                            val freeMatch = VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.FREE, threshold = 0.64f, realScreenW = rw, realScreenH = rh)
-                            val wheelMatch = if (freeMatch == null && wheelTemplates.isNotEmpty()) {
-                                VisionCloseHelper.findTemplateMatch(bmp, TemplateKind.WHEEL, threshold = 0.64f, realScreenW = rw, realScreenH = rh)
-                            } else null
-                            val closedAdX = if (freeMatch == null && wheelMatch == null && (_autoVisionX.value || TemplateStorage.templatesOf(TemplateKind.CLOSE_X).isNotEmpty())) {
-                                tryVisionCloseWithBitmap(
-                                    bmp = bmp,
-                                    rw = rw,
-                                    rh = rh,
-                                    contextLabel = "Reklam X",
-                                    allowBottomLeftArrow = false,
-                                    searchCenterPopupX = false,
-                                    now = now
-                                )
-                            } else false
-                            bmp.recycle()
-
-                            when {
-                                closedAdX -> {
-                                    adSessionStartedAtMs = now
-                                    return
-                                }
-                                freeMatch != null -> {
-                                    val ok = dispatchHumanTap(freeMatch.tapX, freeMatch.tapY)
-                                    if (ok) pushLog("Ücretsiz şablonu %${(freeMatch.score * 100).roundToInt()} → (${freeMatch.tapX.toInt()}, ${freeMatch.tapY.toInt()})")
-                                    ok
-                                }
-                                wheelMatch != null -> {
-                                    // Lobiye dönmüşüz → Çark'a basıp yeniden aç
-                                    val ok = dispatchHumanTap(wheelMatch.tapX, wheelMatch.tapY)
-                                    if (ok) {
-                                        lastWheelTapAtMs = now
-                                        _wheelTapCount.value = _wheelTapCount.value + 1
-                                        pushLog("Lobi algılandı → Çark tıklandı")
-                                        loopStep = AutoLoopStep.CLICK_FREE
-                                        nextLoopActionAtMs = now + AFTER_WHEEL_DELAY_MS
-                                    }
-                                    return
-                                }
-                                (now - lastWheelTapAtMs) < 5_000L -> {
-                                    // Az önce Çark'a bastık, ÜCRETSİZ parlama/animasyon nedeniyle eşleşmediyse yedeğe dokun
-                                    val tx = screenW * pts.freeXRatio
-                                    val ty = screenH * pts.freeYRatio
-                                    dispatchHumanTap(tx, ty).also { ok ->
-                                        if (ok) pushLog("Ücretsiz yedek konum → (${tx.toInt()}, ${ty.toInt()})")
-                                    }
-                                }
-                                else -> {
-                                    // Reklam/Sıralama açıkken rastgele Yükleyin'e basmamak için bekle
-                                    nextLoopActionAtMs = now + 800L
-                                    false
-                                }
-                            }
-                        } else {
-                            nextLoopActionAtMs = now + 650L
-                            false
-                        }
-                    }
-                    else -> {
-                        val tx = screenW * pts.freeXRatio
-                        val ty = screenH * pts.freeYRatio
-                        dispatchHumanTap(tx, ty).also { ok ->
-                            if (ok) pushLog("Ücretsiz koordinat → (${tx.toInt()}, ${ty.toInt()})")
-                        }
-                    }
-                }
-                if (tapped) {
+                val tx = screenW * pts.freeXRatio
+                val ty = screenH * pts.freeYRatio
+                if (dispatchHumanTap(tx, ty)) {
+                    lastFreeTapAtMs = now
                     _freeTapCount.value = _freeTapCount.value + 1
-                    _currentStepLabel.value = AutoLoopStep.WAIT_AD_START.label
                     loopStep = AutoLoopStep.WAIT_AD_START
                     nextLoopActionAtMs = now + WAIT_AD_START_MS
-                }
+                    pushLog("Kalibre Ücretsiz koordinatı → (${tx.toInt()}, ${ty.toInt()})")
+                } else nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
             }
-
-            AutoLoopStep.COOLDOWN_AFTER_AD -> {
-                loopStep = AutoLoopStep.CLICK_FREE
-                nextLoopActionAtMs = now + 350L
+            AutoLoopStep.WAIT_AD_START -> {
+                loopStep = AutoLoopStep.CLICK_WHEEL
+                nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
             }
-
-            AutoLoopStep.WATCHING_AD -> {
-                loopStep = AutoLoopStep.CLICK_FREE
-                nextLoopActionAtMs = now + 800L
+            AutoLoopStep.COOLDOWN_AFTER_AD, AutoLoopStep.WATCHING_AD -> {
+                loopStep = AutoLoopStep.CLICK_WHEEL
+                nextLoopActionAtMs = now + LOOP_RETRY_DELAY_MS
             }
-
-            AutoLoopStep.WAIT_AD_START -> Unit
         }
     }
 
@@ -1261,6 +1196,8 @@ class AutoAdCloserService : AccessibilityService() {
         private const val INITIAL_ENTER_DELAY_MS = 1_500L
         private const val AFTER_WHEEL_DELAY_MS = 1_800L
         private const val WAIT_AD_START_MS = 5_000L
+        private const val LOOP_BUTTON_RETRY_MS = 2_400L
+        private const val LOOP_RETRY_DELAY_MS = 750L
         private const val POST_AD_COOLDOWN_MS = 3_500L
         private const val CLAIM_TAP_COOLDOWN_MS = 2_800L
         private const val MAX_TREE_DEPTH = 26
