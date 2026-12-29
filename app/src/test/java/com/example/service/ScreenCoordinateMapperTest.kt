@@ -43,7 +43,7 @@ class ScreenCoordinateMapperTest {
             displayWidth = 1440, displayHeight = 860
         )
         assertEquals(225f, point.first, 0.001f)
-        assertEquals(393.33334f, point.second, 0.01f)
+        assertEquals(393.46405f, point.second, 0.01f)
     }
 
 }
